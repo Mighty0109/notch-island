@@ -357,12 +357,15 @@ struct PaneGrid: View {
 /// 상태줄 칸 문구 묶음. 센서 칸은 nil 이면 숨긴다.
 struct PowerlineTexts: Equatable {
     var clk: String, mem: String, disk: String, sensor: String?
+    var lid: String? = nil
     @MainActor init(model: IslandModel) {
         clk = model.clockText; mem = model.memoryUsedText; disk = model.diskText
         sensor = model.sensorText
+        lid = model.lidAwakeText
     }
-    init(clk: String, mem: String, disk: String, sensor: String?) {
+    init(clk: String, mem: String, disk: String, sensor: String?, lid: String? = nil) {
         self.clk = clk; self.mem = mem; self.disk = disk; self.sensor = sensor
+        self.lid = lid
     }
 }
 
@@ -371,13 +374,22 @@ struct PowerlineFooter: View {
     let e: Double
 
     var body: some View {
-        Self.row(PowerlineTexts(model: model), sensorHelp: model.sensorHelp, e: e)
-            .frame(width: 684, height: 24)
-            .modifier(RevealMask(elapsed: e, xStart: 0))
+        VStack(alignment: .leading, spacing: 4) {
+            Self.row(PowerlineTexts(model: model), sensorHelp: model.sensorHelp, e: e,
+                     lidHelp: model.lidAwakeHelp, lidBusy: model.lidAwakeStatus.isBusy,
+                     lidAction: model.lidAwakeAvailable ? { model.toggleLidAwake() } : nil)
+                .frame(width: 684, height: 24)
+                .modifier(RevealMask(elapsed: e, xStart: 0))
+            if let error = model.lidAwakeStatus.error {
+                Text(error).font(TermStyle.font(11)).foregroundStyle(TermStyle.warn)
+                    .lineLimit(1).frame(width: 684, alignment: .leading)
+            }
+        }
     }
 
     /// 폭 고정(684pt) 전의 줄. 칸 + `Spacer` + 오른쪽 버튼 — 자연 폭이 684 를 넘으면 버튼과 겹친다(테스트가 단언).
-    static func row(_ t: PowerlineTexts, sensorHelp: String, e: Double) -> some View {
+    static func row(_ t: PowerlineTexts, sensorHelp: String, e: Double,
+                    lidHelp: String = "", lidBusy: Bool = false, lidAction: (() -> Void)? = nil) -> some View {
         // 각 칸의 시작 위치(pt)를 글자 수로 어림해 줄 전체 타이핑 속도에 맞춘다
         let cell = RevealTiming.cellWidth
         let after = { (x: Double) -> Double in e - x / (RevealTiming.cardCharsPerSecond * cell) }
@@ -393,7 +405,22 @@ struct PowerlineFooter: View {
             if let sensor = t.sensor {
                 seg(sensor, TermStyle.fg2, TermStyle.segC, after(xSensor)).help(sensorHelp)
             }
+            if let lid = t.lid {
+                Button { lidAction?() } label: {
+                    seg(lid, TermStyle.warn, TermStyle.segB, .infinity)
+                }
+                .buttonStyle(.plain).disabled(lidBusy).help(lidHelp)
+                .accessibilityLabel("덮개 닫아도 안 자기 끄기")
+            }
             Spacer(minLength: 0)
+            if t.lid == nil, let lidAction {
+                Button(action: lidAction) {
+                    Image(systemName: "sun.max").font(.system(size: 12))
+                        .foregroundStyle(TermStyle.fg2).padding(.horizontal, 8).frame(height: 24)
+                }
+                .buttonStyle(.plain).disabled(lidBusy).help(lidHelp)
+                .accessibilityLabel("덮개 닫아도 안 자기 켜기")
+            }
             ChevronShape(pointsRight: false).fill(TermStyle.segC).frame(width: 8, height: 24)
             Button { ActionService.openActivityMonitor() } label: {
                 TypedLine(segs: [TermSeg("활성 상태 보기 열기", TermStyle.fg, .semibold)], elapsed: e - 0.19)

@@ -115,6 +115,13 @@ struct HeadStrip: View {
         HStack(spacing: 0) {
             HStack(spacing: sp.slotGap) {
                 SlotView(model: model, kind: .cpu)
+                if model.lidAwakeStatus.state.isEnabled {
+                    Image(systemName: "sun.max.fill")
+                        .font(.system(size: 11, weight: .semibold)).foregroundStyle(TermStyle.warn)
+                        .frame(width: IslandModel.lidAwakeIconWidth)
+                        .help(model.lidAwakeHelp)
+                        .accessibilityLabel("덮개 닫아도 안 자기 켜짐")
+                }
                 if !onRight { MemoryGroup(model: model).transition(.opacity) }
             }
             .background(GeometryReader { g in

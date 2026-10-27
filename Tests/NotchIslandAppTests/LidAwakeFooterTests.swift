@@ -1,0 +1,115 @@
+import XCTest
+import SwiftUI
+import AppKit
+@testable import NotchIsland
+import NotchIslandCore
+
+@MainActor
+final class LidAwakeFooterTests: XCTestCase {
+    func testWidestFooterFitsWithOnCellAndOffAction() throws {
+        var widest: CGFloat = 0
+        for lid in [nil, "덮개"] as [String?] {
+            for sensor in [nil, "fan 확인 중", "fan 100%", "fan 정지", "fan —"] as [String?] {
+                for glyph in ["◇", "◈", "◆", "✓", "·"] {
+                    let t = PowerlineTexts(clk: "23:59:59", mem: "mem 127.9/128G \(glyph)",
+                                           disk: "disk 1960G 남음", sensor: sensor, lid: lid)
+                    let row = PowerlineFooter.row(t, sensorHelp: "", e: .infinity, lidAction: {})
+                    let width = NSHostingView(rootView: row).fittingSize.width
+                    widest = max(widest, width)
+                    XCTAssertLessThanOrEqual(width, 684, "lid=\(lid ?? "off"), sensor=\(sensor ?? "none"), width=\(width)")
+                    // 자연 폭과 고정 폭의 좌우 픽셀은 같고 Spacer만 늘어나야 한다.
+                    let natural = try columns(row.frame(width: width, height: 24).padding(2))
+                    let fixed = try columns(row.frame(width: 684, height: 24).padding(2))
+                    let prefix = zip(natural, fixed).prefix { $0 == $1 }.count
+                    let suffix = zip(natural.reversed(), fixed.reversed()).prefix { $0 == $1 }.count
+                    XCTAssertGreaterThanOrEqual(prefix + suffix, natural.count, "684pt에서 잘림·겹침: \(t)")
+                }
+            }
+        }
+        print("LidAwake footer maximum natural width = \(widest)pt")
+    }
+
+    func testCellFollowsModelAndCollapsedOffRenderingIsRestoredExactly() async throws {
+        for job in [false, true] {
+            let suite = "com.mighty.notch-island.tests.\(UUID().uuidString)"
+            let d = UserDefaults(suiteName: suite)!
+            defer { d.removePersistentDomain(forName: suite) }
+            let settings = SettingsStore(defaults: d)
+            settings.hoverExpand = false
+            let controller = LidAwakeTestController()
+            let model = IslandModel(settings: settings, sensors: nil, lidAwake: controller, lidAwakeNow: { controller.now })
+            model.debugForceReduceMotion()
+            if job { model.debugToggleCharging() }
+            model.refreshMemorySide()
+            let beforeLayout = model.layout
+            let before = try headPixels(model)
+            XCTAssertNil(PowerlineTexts(model: model).lid)
+            model.toggleLidAwake()
+            try await waitFor { model.lidAwakeStatus.state.isEnabled && !model.lidAwakeStatus.isBusy }
+            XCTAssertEqual(PowerlineTexts(model: model).lid, "덮개")
+            XCTAssertEqual(model.wings.collapsed.left - beforeLayout.wingsCollapsed.left,
+                           IslandModel.lidAwakeIconWidth + HeadSpacing.collapsed.slotGap)
+            XCTAssertEqual(model.wings.collapsed.right, beforeLayout.wingsCollapsed.right)
+            XCTAssertNotEqual(try headPixels(model), before, "접힘에도 켜짐 아이콘이 보여야 함")
+            model.toggleLidAwake()
+            try await waitFor { !model.lidAwakeStatus.state.isEnabled && !model.lidAwakeStatus.isBusy }
+            XCTAssertNil(PowerlineTexts(model: model).lid)
+            XCTAssertEqual(model.layout, beforeLayout)
+            XCTAssertEqual(try headPixels(model), before, "꺼지면 기존 접힘 줄 픽셀과 폭을 그대로 복원")
+            model.stop()
+        }
+    }
+
+    func testMenuTitleAndMenuBarImageFollowOnBusyAndOffStates() async throws {
+        let suite = "com.mighty.notch-island.tests.\(UUID().uuidString)"
+        let d = UserDefaults(suiteName: suite)!
+        defer { d.removePersistentDomain(forName: suite) }
+        let controller = LidAwakeTestController()
+        let model = IslandModel(settings: SettingsStore(defaults: d), sensors: nil, lidAwake: controller)
+        XCTAssertTrue(model.lidAwakeMenuTitle.contains("켜기"))
+        model.toggleLidAwake()
+        XCTAssertTrue(model.lidAwakeMenuTitle.contains("변경 중"))
+        try await waitFor { model.lidAwakeStatus.state.isEnabled && !model.lidAwakeStatus.isBusy }
+        XCTAssertTrue(model.lidAwakeMenuTitle.contains("끄기"))
+        let on = try XCTUnwrap(StatusItemController.menuBarImage(lidAwakeEnabled: true))
+        let off = try XCTUnwrap(StatusItemController.menuBarImage(lidAwakeEnabled: false))
+        XCTAssertNotEqual(on.tiffRepresentation, off.tiffRepresentation)
+        model.toggleLidAwake()
+        try await waitFor { !model.lidAwakeStatus.state.isEnabled && !model.lidAwakeStatus.isBusy }
+        XCTAssertTrue(model.lidAwakeMenuTitle.contains("켜기"))
+    }
+
+    private func waitFor(_ condition: () -> Bool) async throws {
+        for _ in 0..<200 {
+            if condition() { return }
+            try await Task.sleep(nanoseconds: 10_000_000)
+        }
+        XCTFail("모델 작업이 완료되지 않음")
+    }
+
+    private func headPixels(_ model: IslandModel) throws -> [Data] {
+        let layout = model.layout
+        let view = HeadStrip(model: model, wingLeft: layout.wingsCollapsed.left,
+                             wingRight: layout.wingsCollapsed.right, notchWidth: layout.notchWidth)
+            .frame(width: layout.wingsCollapsed.left + layout.notchWidth + layout.wingsCollapsed.right,
+                   height: layout.notchHeight)
+            .frame(width: 900, height: 40).background(Color.black)
+        return try columns(view)
+    }
+
+    private func columns<V: View>(_ view: V) throws -> [Data] {
+        let renderer = ImageRenderer(content: view)
+        renderer.scale = 1
+        let cg = try XCTUnwrap(renderer.cgImage)
+        var bytes = [UInt8](repeating: 0, count: cg.width * cg.height * 4)
+        let context = try XCTUnwrap(CGContext(data: &bytes, width: cg.width, height: cg.height,
+            bitsPerComponent: 8, bytesPerRow: cg.width * 4, space: CGColorSpace(name: CGColorSpace.sRGB)!,
+            bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue))
+        context.draw(cg, in: CGRect(x: 0, y: 0, width: cg.width, height: cg.height))
+        return (0..<cg.width).map { x in
+            var column = Data()
+            for y in 0..<cg.height { column.append(contentsOf: bytes[(y * cg.width + x) * 4..<(y * cg.width + x + 1) * 4]) }
+            return column
+        }
+    }
+}
