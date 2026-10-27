@@ -18,10 +18,16 @@ let package = Package(
             path: "Sources/NotchIslandSensors",
             linkerSettings: [.linkedFramework("IOKit")]
         ),
+        // 전원 설정 실행부. 스토어 빌드는 이 의존을 제외하고 Core 프로토콜만 사용한다.
+        .target(
+            name: "NotchIslandPower",
+            dependencies: ["NotchIslandCore"],
+            path: "Sources/NotchIslandPower"
+        ),
         // 표시 + 동작 서비스(AppKit/SwiftUI).
         .executableTarget(
             name: "NotchIsland",
-            dependencies: ["NotchIslandCore", "NotchIslandSensors"],
+            dependencies: ["NotchIslandCore", "NotchIslandSensors", "NotchIslandPower"],
             path: "Sources/NotchIsland"
         ),
         .testTarget(
@@ -33,6 +39,11 @@ let package = Package(
             name: "NotchIslandSensorsTests",
             dependencies: ["NotchIslandSensors", "NotchIslandCore"],
             path: "Tests/NotchIslandSensorsTests"
+        ),
+        .testTarget(
+            name: "NotchIslandPowerTests",
+            dependencies: ["NotchIslandPower", "NotchIslandCore"],
+            path: "Tests/NotchIslandPowerTests"
         ),
         // 앱 쪽(모델 · 그리기) 성능 회귀 테스트. 실행 타깃을 @testable 로 가져온다.
         .testTarget(
