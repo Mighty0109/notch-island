@@ -6,6 +6,23 @@ import NotchIslandCore
 
 @MainActor
 final class LidAwakeFooterTests: XCTestCase {
+    func testOffFooterActionPreservesExistingWidthAndPixels() throws {
+        for sensor in [nil, "fan 확인 중", "fan 100%", "fan 정지", "fan —"] as [String?] {
+            let texts = PowerlineTexts(clk: "23:59:59", mem: "mem 127.9/128G ◆",
+                                       disk: "disk 1960G 남음", sensor: sensor)
+            let existing = PowerlineFooter.row(texts, sensorHelp: "", e: .infinity)
+            let available = PowerlineFooter.row(texts, sensorHelp: "", e: .infinity, lidAction: {})
+            let width = NSHostingView(rootView: existing).fittingSize.width
+            XCTAssertEqual(NSHostingView(rootView: available).fittingSize.width, width)
+            for renderedWidth in [width, 684] {
+                let before = try columns(existing.frame(width: renderedWidth, height: 24).padding(2))
+                let after = try columns(available.frame(width: renderedWidth, height: 24).padding(2))
+                XCTAssertEqual(zip(before, after).filter { $0 != $1 }.count, 0,
+                               "꺼짐 행은 제어기 유무와 무관하게 같은 픽셀이어야 함: \(sensor ?? "none")")
+            }
+        }
+    }
+
     func testWidestFooterFitsWithOnCellAndOffAction() throws {
         var widest: CGFloat = 0
         for lid in [nil, "덮개"] as [String?] {

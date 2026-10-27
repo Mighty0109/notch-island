@@ -113,17 +113,7 @@ struct HeadStrip: View {
         let onRight = model.memorySide == .right
         let sp = HeadSpacing.at(open: model.phase.isOpen)
         HStack(spacing: 0) {
-            HStack(spacing: sp.slotGap) {
-                SlotView(model: model, kind: .cpu)
-                if model.lidAwakeStatus.state.isEnabled {
-                    Image(systemName: "sun.max.fill")
-                        .font(.system(size: 11, weight: .semibold)).foregroundStyle(TermStyle.warn)
-                        .frame(width: IslandModel.lidAwakeIconWidth)
-                        .help(model.lidAwakeHelp)
-                        .accessibilityLabel("덮개 닫아도 안 자기 켜짐")
-                }
-                if !onRight { MemoryGroup(model: model).transition(.opacity) }
-            }
+            leftContent(onRight: onRight, spacing: sp)
             .background(GeometryReader { g in
                 let f = g.frame(in: .named("head"))
                 Color.clear.preference(key: HeadEdgesKey.self, value: HeadEdges(leftMinX: f.minX, leftMaxX: f.maxX))
@@ -161,6 +151,33 @@ struct HeadStrip: View {
         .accessibilityLabel("Notch Island 상태 모니터")
         .accessibilityHint("누르면 펼침을 고정하고, 다시 누르면 접습니다")
         .accessibilityValue(mem.spoken)
+    }
+
+    private func leftSlots(onRight: Bool, spacing: HeadSpacing) -> some View {
+        HStack(spacing: spacing.slotGap) {
+            SlotView(model: model, kind: .cpu)
+            if !onRight { MemoryGroup(model: model).transition(.opacity) }
+        }
+    }
+
+    @ViewBuilder
+    private func leftContent(onRight: Bool, spacing: HeadSpacing) -> some View {
+        if model.lidAwakeStatus.state.isEnabled {
+            // 기존 슬롯 묶음은 그대로 두고 추가 폭에만 표시한다. 빈 조건부 슬롯이나 제거 페이드를 남기지 않는다.
+            leftSlots(onRight: onRight, spacing: spacing)
+                .padding(.trailing, IslandModel.lidAwakeIconWidth + spacing.slotGap)
+                .overlay(alignment: .trailing) {
+                    Image(systemName: "sun.max.fill")
+                        .font(.system(size: 11, weight: .semibold)).foregroundStyle(TermStyle.warn)
+                        .frame(width: IslandModel.lidAwakeIconWidth)
+                        .help(model.lidAwakeHelp)
+                        .accessibilityLabel("덮개 닫아도 안 자기 켜짐")
+                }
+                .transition(.identity)
+        } else {
+            // 꺼짐에는 원래 HStack만 반환한다(아이콘 폭·여백·overlay 없음).
+            leftSlots(onRight: onRight, spacing: spacing)
+        }
     }
 }
 

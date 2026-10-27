@@ -110,6 +110,15 @@ struct PromptRow: View {
                 }
                 .foregroundColor(TermStyle.fg2)
             }
+            if model.lidAwakeAvailable, !model.lidAwakeStatus.state.isEnabled {
+                Button { model.toggleLidAwake() } label: {
+                    Image(systemName: "sun.max").font(.system(size: 11)).foregroundColor(TermStyle.fg2)
+                        .frame(width: 26, height: 26)
+                        .overlay(Circle().strokeBorder(TermStyle.fg3, lineWidth: 1))
+                }
+                .buttonStyle(.plain).disabled(model.lidAwakeStatus.isBusy).help(model.lidAwakeHelp)
+                .accessibilityLabel("덮개 닫아도 안 자기 켜기")
+            }
             Button { model.close() } label: {
                 Image(systemName: "xmark").font(.system(size: 10, weight: .bold)).foregroundColor(TermStyle.fg)
                     .frame(width: 26, height: 26)
@@ -413,14 +422,7 @@ struct PowerlineFooter: View {
                 .accessibilityLabel("덮개 닫아도 안 자기 끄기")
             }
             Spacer(minLength: 0)
-            if t.lid == nil, let lidAction {
-                Button(action: lidAction) {
-                    Image(systemName: "sun.max").font(.system(size: 12))
-                        .foregroundStyle(TermStyle.fg2).padding(.horizontal, 8).frame(height: 24)
-                }
-                .buttonStyle(.plain).disabled(lidBusy).help(lidHelp)
-                .accessibilityLabel("덮개 닫아도 안 자기 켜기")
-            }
+            // 꺼짐 행에는 버튼/투명 슬롯을 더하지 않는다. 켜기는 펼침 머리의 버튼이 맡는다.
             ChevronShape(pointsRight: false).fill(TermStyle.segC).frame(width: 8, height: 24)
             Button { ActionService.openActivityMonitor() } label: {
                 TypedLine(segs: [TermSeg("활성 상태 보기 열기", TermStyle.fg, .semibold)], elapsed: e - 0.19)
