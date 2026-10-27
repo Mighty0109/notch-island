@@ -128,7 +128,8 @@ final class LidAwakeControllerTests: XCTestCase {
         XCTAssertTrue(script.hasSuffix(" with administrator privileges"))
         XCTAssertTrue(script.contains("/usr/bin/pmset -a disablesleep 1"))
         XCTAssertTrue(script.contains("/usr/bin/pmset -a disablesleep 0"))
-        XCTAssertTrue(script.contains("/usr/bin/nohup /bin/sh -c"))
+        XCTAssertTrue(script.contains("/bin/sh -c"))
+        XCTAssertTrue(script.contains("trap '' HUP"))
         XCTAssertTrue(script.contains("</dev/null >/dev/null 2>&1 &"))
         XCTAssertEqual(runner.calls.last?.arguments, ["-g"])
     }

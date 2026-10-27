@@ -43,11 +43,13 @@ final class LidAwakeScriptTests: XCTestCase {
 
     func testReservationIsDetachedReadyBeforeEnableAndSerializedWithExpiry() throws {
         let script = LidAwakeScripts.enable(minutes: 60)
-        XCTAssertTrue(script.contains("/usr/bin/nohup /bin/sh -c \"$timer_script\" \(LidAwakeScripts.marker) 60 </dev/null >/dev/null 2>&1 & timer_pid=$!;"))
+        XCTAssertTrue(script.contains("trap '' HUP; /bin/sh -c \"$timer_script\" \(LidAwakeScripts.marker) 60 </dev/null >/dev/null 2>&1 & timer_pid=$!;"))
+        XCTAssertFalse(script.contains("nohup"), "관리자 권한 do shell script 에서 nohup 은 콘솔 분리 오류로 실패(2026-10-27)")
+        XCTAssertTrue(script.contains("trap '' HUP"), "nohup 대신 SIGHUP 무시를 자식이 상속하게 한다(2026-10-27)")
         XCTAssertTrue(script.contains("printf '%s\\n' \"$timer_pid\" > \"$pidfile\""))
         XCTAssertTrue(script.contains("/bin/mkdir \"$lockdir\""))
         XCTAssertTrue(script.contains("[ \"$ready\" = 1 ] || exit 1; /usr/bin/pmset -a disablesleep 1"))
-        let cancel = try XCTUnwrap(script.range(of: "cancel_timer || exit 1; /usr/bin/nohup"))
+        let cancel = try XCTUnwrap(script.range(of: "cancel_timer || exit 1; trap '' HUP; /bin/sh -c"))
         let enable = try XCTUnwrap(script.range(of: "/usr/bin/pmset -a disablesleep 1"))
         XCTAssertLessThan(cancel.lowerBound, enable.lowerBound)
         let timer = LidAwakeScripts.timerScript

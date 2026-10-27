@@ -100,12 +100,13 @@ enum LidAwakeScripts {
     static func enable(minutes: Int) -> String {
         let minutes = LidAwakePolicy.clamp(minutes: minutes)
         // TN2065: 백그라운드 프로세스가 stdout/stderr 를 물고 있으면 do shell script 가 기다린다.
-        // nohup + & + 세 표준 스트림의 /dev/null 연결로 인증 호출과 앱 수명에서 분리한다.
+        // nohup 은 관리자 권한 do shell script 안에서 "can't detach from console" 로 실패한다(2026-10-27 실측).
+        // 그래서 trap '' HUP(SIGHUP 무시, 자식 상속) + & + 세 표준 스트림 /dev/null 연결로 인증 호출과 앱 수명에서 분리한다.
         // https://developer.apple.com/library/archive/technotes/tn2065/_index.html
         return prelude + " " + compact("""
             /usr/bin/pmset -a disablesleep 0 || exit 1;
             cancel_timer || exit 1;
-            /usr/bin/nohup /bin/sh -c "$timer_script" \(marker) \(minutes) </dev/null >/dev/null 2>&1 &
+            trap '' HUP; /bin/sh -c "$timer_script" \(marker) \(minutes) </dev/null >/dev/null 2>&1 &
             timer_pid=$!;
             printf '%s\\n' "$timer_pid" > "$pidfile" || exit 1;
             ready=0; attempt=0;
