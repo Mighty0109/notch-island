@@ -110,14 +110,18 @@ struct PromptRow: View {
                 }
                 .foregroundColor(TermStyle.fg2)
             }
-            if model.lidAwakeAvailable, !model.lidAwakeStatus.state.isEnabled {
+            if model.lidAwakeAvailable {
+                // 같은 자리에 항상 둔다 — 꺼짐은 윤곽만(fg2), 켜짐은 채운 해 + 주황 테두리·채움(상태줄 '덮개' 칸과 같은 warn).
+                let on = model.lidAwakeStatus.state.isEnabled
                 Button { model.toggleLidAwake() } label: {
-                    Image(systemName: "sun.max").font(.system(size: 11)).foregroundColor(TermStyle.fg2)
+                    Image(systemName: on ? "sun.max.fill" : "sun.max").font(.system(size: 11))
+                        .foregroundColor(on ? TermStyle.warn : TermStyle.fg2)
                         .frame(width: 26, height: 26)
-                        .overlay(Circle().strokeBorder(TermStyle.fg3, lineWidth: 1))
+                        .background(Circle().fill(on ? TermStyle.warn.opacity(0.18) : Color.clear))
+                        .overlay(Circle().strokeBorder(on ? TermStyle.warn : TermStyle.fg3, lineWidth: on ? 1.5 : 1))
                 }
                 .buttonStyle(.plain).disabled(model.lidAwakeStatus.isBusy).help(model.lidAwakeHelp)
-                .accessibilityLabel("덮개 닫아도 안 자기 켜기")
+                .accessibilityLabel(on ? "덮개 닫아도 안 자기 끄기" : "덮개 닫아도 안 자기 켜기")
             }
             Button { model.close() } label: {
                 Image(systemName: "xmark").font(.system(size: 10, weight: .bold)).foregroundColor(TermStyle.fg)
