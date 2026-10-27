@@ -1,7 +1,8 @@
 import SwiftUI
 import AppKit
 import Combine
-import NotchIslandCore
+// 동기 제어 프로토콜은 직렬 큐로 전달하고, 화면 상태는 메인 액터에서만 갱신한다.
+@preconcurrency import NotchIslandCore
 import NotchIslandSensors
 
 /// 선언 순서 = 카드 3칸 순서 (CPU · 메모리 · 열)
@@ -44,6 +45,16 @@ struct SlotDisplay: Equatable {
     var checking: Bool
 }
 
+struct LidAwakePresentation: Equatable {
+    var state = LidAwakeState()
+    var isBusy = false
+    var error: String? = nil
+    var menuTitle: String {
+        if isBusy { return "덮개 잠자기 설정 변경 중…" }
+        return state.isEnabled ? "덮개 닫아도 안 자기 끄기" : "덮개 닫아도 안 자기 켜기"
+    }
+}
+
 /// 상태 머신·수집·이벤트 판정을 한데 엮는 화면 쪽 모델. 계산 규칙은 Core 에 있고 여기는 연결만 한다.
 @MainActor
 final class IslandModel: ObservableObject {
@@ -55,6 +66,16 @@ final class IslandModel: ObservableObject {
     private var collecting = false
     private var engine = EventEngine()
     private var cancellables: Set<AnyCancellable> = []
+    private let lidAwakeController: LidAwakeControlling?
+    private let lidAwakeNow: () -> Date
+    private let lidAwakeScheduler: NotchIslandCore.Scheduler
+    private let lidAwakeQueue = DispatchQueue(label: "com.mighty.notch-island.power", qos: .utility)
+    private var lidAwakeTimer: NotchIslandCore.Cancellable?
+    private var lidAwakeReading = false
+    private var lidAwakeGeneration = 0
+    private var lidAwakeTerminating = false
+    private var lidAwakeReservedMinutes: Int?
+    @Published private(set) var lidAwakeStatus = LidAwakePresentation()
 
     @Published private(set) var phase: IslandPhase = .collapsed { didSet { if phase != oldValue { rebuildLayout() } } }
     @Published private(set) var snapshot = SystemSnapshot.empty(at: Date())
@@ -113,10 +134,16 @@ final class IslandModel: ObservableObject {
 
     init(settings: SettingsStore, localModelProvider: LocalModelProvider = LocalModelProvider(),
          thermal: ThermalProvider = ThermalProvider(),
-         sensors: PrivateSensorProvider? = SMCSensorProvider()) {
+         sensors: PrivateSensorProvider? = SMCSensorProvider(),
+         lidAwake: LidAwakeControlling? = nil,
+         lidAwakeNow: @escaping () -> Date = Date.init,
+         lidAwakeScheduler: NotchIslandCore.Scheduler = DispatchScheduler()) {
         self.settings = settings
         self.collector = MetricsCollector(thermal: thermal, sensors: sensors)
         self.localModelProvider = localModelProvider
+        self.lidAwakeController = lidAwake
+        self.lidAwakeNow = lidAwakeNow
+        self.lidAwakeScheduler = lidAwakeScheduler
         self.machine = IslandStateMachine(scheduler: DispatchScheduler())
         machine.hoverEnabled = settings.hoverExpand
         machine.onPhaseChange = { [weak self] from, to in self?.phaseChanged(from: from, to: to) }
@@ -124,6 +151,12 @@ final class IslandModel: ObservableObject {
 
         settings.$hoverExpand.sink { [weak self] v in self?.machine.hoverEnabled = v }.store(in: &cancellables)
         settings.$localModelEnabled.sink { [weak self] v in self?.refreshLocalModelMonitoring(enabled: v) }.store(in: &cancellables)
+        settings.$lidAwakeMinutes.dropFirst().removeDuplicates()
+            .debounce(for: .milliseconds(400), scheduler: RunLoop.main)
+            .sink { [weak self] minutes in
+                guard let self, self.lidAwakeStatus.state.isEnabled, !self.lidAwakeStatus.isBusy else { return }
+                self.changeLidAwake(enabled: true, minutes: LidAwakePolicy.clamp(minutes: minutes))
+            }.store(in: &cancellables)
 
         collector.onSnapshot = { [weak self] snap, gap in
             DispatchQueue.main.async { self?.ingest(snap, afterGap: gap) }
@@ -142,8 +175,11 @@ final class IslandModel: ObservableObject {
     /// 검증용: 시스템 설정과 무관하게 움직임 줄이기를 강제한다 (--reduce-motion)
     func debugForceReduceMotion() { forceReduceMotion = true; refreshReduceMotion() }
 
-    func start() { collecting = true; collector.start(); refreshLocalModelMonitoring() }
-    func stop() { collecting = false; collector.stop(); refreshLocalModelMonitoring() }
+    func start() { collecting = true; collector.start(); refreshLocalModelMonitoring(); refreshLidAwakeState() }
+    func stop() {
+        collecting = false; collector.stop(); refreshLocalModelMonitoring()
+        lidAwakeTimer?.cancel(); lidAwakeTimer = nil
+    }
 
     private func refreshLocalModelMonitoring(enabled: Bool? = nil) {
         guard collecting, phase.isOpen, enabled ?? settings.localModelEnabled else {
@@ -167,7 +203,7 @@ final class IslandModel: ObservableObject {
         }
     }
 
-    deinit { localModelsTask?.cancel() }
+    deinit { localModelsTask?.cancel(); lidAwakeTimer?.cancel() }
 
     // MARK: 지오메트리 · 레이아웃
 
@@ -241,6 +277,7 @@ final class IslandModel: ObservableObject {
             if !from.isOpen {
                 openedAt = Date()
                 seedLog()
+                refreshLidAwakeState()
             }
         } else if from.isOpen {
             unmountToken += 1
@@ -264,6 +301,7 @@ final class IslandModel: ObservableObject {
     func systemDidWake() {
         collector.resetBaselines()
         engine.reset()
+        refreshLidAwakeState()
     }
 
     private func ingest(_ raw: SystemSnapshot, afterGap: Bool) {
@@ -492,7 +530,10 @@ final class IslandModel: ObservableObject {
             memorySide = side            // 페이드는 뷰의 .animation 이 맡는다(카메라 칸을 가로지르지 않음)
         }
         let cw = HeadSizing.wings(w, side: side, open: false), ow = HeadSizing.wings(w, side: side, open: true)
-        let c = IslandLayout.Wings(left: ceil(cw.left), right: ceil(cw.right)), o = IslandLayout.Wings(left: ceil(ow.left), right: ceil(ow.right))
+        let cExtra = lidAwakeStatus.state.isEnabled ? Self.lidAwakeIconWidth + HeadSpacing.collapsed.slotGap : 0
+        let oExtra = lidAwakeStatus.state.isEnabled ? Self.lidAwakeIconWidth + HeadSpacing.open.slotGap : 0
+        let c = IslandLayout.Wings(left: ceil(cw.left + cExtra), right: ceil(cw.right))
+        let o = IslandLayout.Wings(left: ceil(ow.left + oExtra), right: ceil(ow.right))
         if c != wings.collapsed || o != wings.open {
             setAnimated { self.wings = (c, o) }
             onLayoutChange?()
@@ -562,6 +603,115 @@ final class IslandModel: ObservableObject {
         if (snapshot.thermal.value?.rawValue ?? 0) >= 1 { return ("열 상태 \(snapshot.thermal.value?.label ?? "") · 지켜보는 중", 1) }
         if (snapshot.memory.value?.rawValue ?? 0) >= 1 { return ("메모리 압박 \(snapshot.memory.value?.label ?? "") · 지켜보는 중", 1) }
         return ("현재 주의할 사항 없음", 0)
+    }
+}
+
+// MARK: - 덮개 잠자기 제어 (실행부는 앱 시작 지점에서 주입)
+
+extension IslandModel {
+    static let lidAwakeIconWidth: CGFloat = 12
+    var lidAwakeText: String? { lidAwakeStatus.state.isEnabled ? "덮개" : nil }
+    var lidAwakeAvailable: Bool { lidAwakeController != nil }
+    var lidAwakeMenuTitle: String {
+        lidAwakeStatus.menuTitle
+    }
+    var lidAwakeHelp: String {
+        if let error = lidAwakeStatus.error { return error }
+        if lidAwakeStatus.isBusy { return "관리자 인증을 기다리는 중입니다." }
+        guard lidAwakeStatus.state.isEnabled else {
+            return "덮개 닫아도 안 자기 · \(settings.lidAwakeMinutes)분 뒤 자동 해제"
+        }
+        guard let expiry = lidAwakeStatus.state.expiresAt else { return "덮개 닫아도 안 자기 켜짐 · 예약 시각 알 수 없음" }
+        if LidAwakePolicy.isExpired(expiresAt: expiry, now: lidAwakeNow()) {
+            return "덮개 닫아도 안 자기 켜짐 · 자동 해제 확인 필요"
+        }
+        return "덮개 닫아도 안 자기 켜짐 · \(expiry.formatted(date: .omitted, time: .shortened)) 자동 해제"
+    }
+
+    func toggleLidAwake() {
+        changeLidAwake(enabled: !lidAwakeStatus.state.isEnabled, minutes: settings.lidAwakeMinutes)
+    }
+
+    private func changeLidAwake(enabled: Bool, minutes: Int) {
+        guard let controller = lidAwakeController, !lidAwakeStatus.isBusy, !lidAwakeTerminating else { return }
+        guard !enabled || !lidAwakeStatus.state.isEnabled || lidAwakeReservedMinutes != minutes else { return }
+        lidAwakeGeneration += 1
+        let generation = lidAwakeGeneration
+        updateLidAwake(LidAwakePresentation(state: lidAwakeStatus.state, isBusy: true))
+        lidAwakeQueue.async { [weak self] in
+            let result = enabled ? controller.enable(minutes: minutes) : controller.disable()
+            DispatchQueue.main.async {
+                guard let self, generation == self.lidAwakeGeneration, !self.lidAwakeTerminating else { return }
+                if case .success(let state) = result { self.lidAwakeReservedMinutes = state.isEnabled ? minutes : nil }
+                self.applyLidAwake(result, preserveExpiry: false)
+                // 켜진 세션의 예약 교체/끄기가 일부 진행된 뒤 실패했을 수 있다. 오류를 보존하며 실제 값을 확인한다.
+                if case .failure = result, self.lidAwakeStatus.state.isEnabled {
+                    self.refreshLidAwakeState(preservingError: true)
+                }
+                // 인증 중 설정이 바뀌었으면 마지막으로 선택한 길이로 예약을 교체한다.
+                if case .success(let state) = result, enabled, state.isEnabled, self.settings.lidAwakeMinutes != minutes {
+                    self.changeLidAwake(enabled: true, minutes: self.settings.lidAwakeMinutes)
+                }
+            }
+        }
+    }
+
+    /// 시작·wake·처음 펼침·예약 만료 때만 읽는다. 수집 틱에는 연결하지 않는다.
+    func refreshLidAwakeState(preservingError: Bool = false) {
+        guard let controller = lidAwakeController, !lidAwakeReading, !lidAwakeStatus.isBusy, !lidAwakeTerminating else { return }
+        lidAwakeReading = true
+        let generation = lidAwakeGeneration
+        let retainedError = preservingError ? lidAwakeStatus.error : nil
+        lidAwakeQueue.async { [weak self] in
+            let result = controller.readState()
+            DispatchQueue.main.async {
+                guard let self else { return }
+                self.lidAwakeReading = false
+                guard generation == self.lidAwakeGeneration, !self.lidAwakeTerminating else { return }
+                self.applyLidAwake(result, preserveExpiry: true, retainedError: retainedError)
+            }
+        }
+    }
+
+    private func applyLidAwake(_ result: LidAwakeResult, preserveExpiry: Bool, retainedError: String? = nil) {
+        switch result {
+        case .success(var state):
+            if state.isEnabled, preserveExpiry { state.expiresAt = settings.lidAwakeExpiresAt }
+            if !state.isEnabled { lidAwakeReservedMinutes = nil }
+            if settings.lidAwakeExpiresAt != state.expiresAt { settings.lidAwakeExpiresAt = state.expiresAt }
+            updateLidAwake(LidAwakePresentation(state: state, error: retainedError))
+        case .failure(let reason):
+            let line = reason.components(separatedBy: .newlines).filter { !$0.isEmpty }.joined(separator: " ")
+            updateLidAwake(LidAwakePresentation(state: lidAwakeStatus.state, error: line))
+        }
+        scheduleLidAwakeExpiry()
+    }
+
+    private func updateLidAwake(_ value: LidAwakePresentation) {
+        guard value != lidAwakeStatus else { return }
+        let wasEnabled = lidAwakeStatus.state.isEnabled
+        lidAwakeStatus = value
+        if wasEnabled != value.state.isEnabled { refreshMemorySide() }
+    }
+
+    private func scheduleLidAwakeExpiry() {
+        lidAwakeTimer?.cancel(); lidAwakeTimer = nil
+        guard let expiry = lidAwakeStatus.state.expiresAt, lidAwakeStatus.state.isEnabled, expiry > lidAwakeNow() else { return }
+        // 시스템 예약이 먼저 완료할 여유를 준 후 실제 값을 한 번 읽는다. 만료만으로 꺼짐을 추측하지 않는다.
+        lidAwakeTimer = lidAwakeScheduler.schedule(after: expiry.timeIntervalSince(lidAwakeNow()) + 1) { [weak self] in
+            self?.lidAwakeTimer = nil
+            self?.refreshLidAwakeState()
+        }
+    }
+
+    /// 정상 종료 중에는 인증 창 없이 한 번만 시도한다. 실패 시 기존 루트 예약이 안전장치다.
+    func disableLidAwakeOnTermination() {
+        guard !lidAwakeTerminating else { return }
+        lidAwakeTerminating = true
+        lidAwakeTimer?.cancel(); lidAwakeTimer = nil
+        guard lidAwakeStatus.state.isEnabled, let controller = lidAwakeController else { return }
+        applyLidAwake(controller.disableSilently(), preserveExpiry: false)
+        lidAwakeTimer?.cancel(); lidAwakeTimer = nil
     }
 }
 

@@ -1,6 +1,7 @@
 import AppKit
 import SwiftUI
 import NotchIslandCore
+import NotchIslandPower
 
 @MainActor
 final class AppDelegate: NSObject, NSApplicationDelegate {
@@ -17,7 +18,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         // 검증용: 실제 설정을 건드리지 않도록 별도 defaults 도메인을 쓸 수 있다
         let defaults = ProcessInfo.processInfo.environment["NOTCH_ISLAND_DEFAULTS_SUITE"].flatMap(UserDefaults.init(suiteName:)) ?? .standard
         settings = SettingsStore(defaults: defaults)
-        model = IslandModel(settings: settings)
+        model = IslandModel(settings: settings, lidAwake: PmsetLidAwakeController())
         let sim = SimScenario.parse(CommandLine.arguments)
         panelController = PanelController(model: model, simulated: sim != nil)
         if sim == nil {          // 측정 모드(--sim-pointer)에선 메뉴바 아이콘도 만들지 않는다
@@ -44,6 +45,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     func applicationWillTerminate(_ notification: Notification) {
+        model?.disableLidAwakeOnTermination()
         model?.stop()
         panelController?.tearDown()
     }
