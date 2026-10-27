@@ -59,7 +59,10 @@ final class LidAwakeFooterTests: XCTestCase {
             if job { model.debugToggleCharging() }
             model.refreshMemorySide()
             let beforeLayout = model.layout
-            let before = try headPixels(model)
+            // 프로세스에서 처음 그린 뒤 약 0.09초 동안은 SF Symbol(cpu·메모리·온도계) 래스터가 임시 모양이다 —
+            // 모델을 건드리지 않고 같은 줄을 0.5초 뒤 다시 그리기만 해도 같은 13열이 바뀌고, 그 뒤 3초간은 변하지 않는다
+            // (2026-10-27 진단). 덮개 토글과 무관한 렌더 환경 차이라 기준 픽셀은 렌더가 안정된 뒤에 잰다.
+            let before = try await settledHeadPixels(model)
             XCTAssertNil(PowerlineTexts(model: model).lid)
             model.toggleLidAwake()
             try await waitFor { model.lidAwakeStatus.state.isEnabled && !model.lidAwakeStatus.isBusy }
@@ -102,6 +105,21 @@ final class LidAwakeFooterTests: XCTestCase {
             try await Task.sleep(nanoseconds: 10_000_000)
         }
         XCTFail("모델 작업이 완료되지 않음")
+    }
+
+    /// 같은 모델 상태를 50ms 간격으로 다시 그려 0.3초 동안 바뀌지 않으면 그 픽셀을 기준으로 쓴다(상한 3초).
+    private func settledHeadPixels(_ model: IslandModel) async throws -> [Data] {
+        let start = Date()
+        var last = try headPixels(model), stableSince = Date()
+        while Date().timeIntervalSince(stableSince) < 0.3 {
+            guard Date().timeIntervalSince(start) < 3 else {
+                XCTFail("접힘 줄 렌더가 3초 안에 안정되지 않음"); return last
+            }
+            try await Task.sleep(nanoseconds: 50_000_000)
+            let next = try headPixels(model)
+            if next != last { last = next; stableSince = Date() }
+        }
+        return last
     }
 
     private func headPixels(_ model: IslandModel) throws -> [Data] {
