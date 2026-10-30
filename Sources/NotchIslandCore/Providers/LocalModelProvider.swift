@@ -61,7 +61,7 @@ public struct LocalModelInfo: Equatable, Sendable {
     }
 }
 
-public struct LocalModelEndpoint: Sendable {
+public struct LocalModelEndpoint: Sendable, Equatable {
     public enum Format: Sendable { case openAI, mlxHealth, ollama, comfyQueue }
     public var engine: String
     public var port: Int
@@ -134,6 +134,19 @@ public final class LocalModelHTTPClient: LocalModelHTTPSource, @unchecked Sendab
 public protocol LocalModelProcessSource: Sendable {
     /// 후보 프로세스의 argv 목록. 읽을 수 없는 프로세스는 건너뛰고, 전체가 실패해도 빈 배열.
     func candidateArguments() -> [[String]]
+    /// 사용자 설정(`LocalModelConfig`)이 지정한 이름과 **정확히 같은** 프로세스의 (이름, argv).
+    /// 기본 구현은 빈 배열 — 프로세스 이름을 모르는 가짜 소스는 설정 규칙에 잡히지 않는다.
+    func configuredCandidates(procNames: Set<String>) -> [LocalModelProcessEntry]
+}
+
+extension LocalModelProcessSource {
+    public func configuredCandidates(procNames: Set<String>) -> [LocalModelProcessEntry] { [] }
+}
+
+public struct LocalModelProcessEntry: Equatable, Sendable {
+    public var procName: String
+    public var argv: [String]
+    public init(procName: String, argv: [String]) { self.procName = procName; self.argv = argv }
 }
 
 public struct NoLocalModelProcesses: LocalModelProcessSource {
@@ -142,25 +155,38 @@ public struct NoLocalModelProcesses: LocalModelProcessSource {
 }
 
 /// libproc 으로 pid 를 모으고 `sysctl KERN_PROCARGS2` 로 argv 를 읽는다(같은 사용자 프로세스만).
-/// 비용을 줄이려고 proc_name 이 python 계열인 프로세스만 읽는다.
+/// 비용을 줄이려고 proc_name 이 python 계열이거나 FastH3 네이티브 실행 파일(`h3`)인 프로세스만 읽는다.
 public struct LibprocArgvSource: LocalModelProcessSource {
     public init() {}
 
     static func isPythonName(_ name: String) -> Bool { name.lowercased().hasPrefix("python") }
 
+    /// FastH3 는 파이썬이 아닌 Metal 네이티브 실행 파일이라 proc_name 이 정확히 `h3` 다(접두 일치 금지).
+    static func isCandidateName(_ name: String) -> Bool { isPythonName(name) || name == "h3" }
+
     public func candidateArguments() -> [[String]] {
+        scan(accepting: Self.isCandidateName).map(\.argv)
+    }
+
+    /// 설정이 지정한 proc_name 과 정확히 같은 프로세스만 읽는다(내장 python/h3 선필터와 별개 — 내장 동작은 그대로).
+    public func configuredCandidates(procNames: Set<String>) -> [LocalModelProcessEntry] {
+        guard !procNames.isEmpty else { return [] }
+        return scan(accepting: { procNames.contains($0) })
+    }
+
+    private func scan(accepting: (String) -> Bool) -> [LocalModelProcessEntry] {
         let needed = proc_listpids(UInt32(PROC_ALL_PIDS), 0, nil, 0)
         guard needed > 0 else { return [] }
         var pids = [pid_t](repeating: 0, count: Int(needed) / MemoryLayout<pid_t>.size + 32)
         let got = proc_listpids(UInt32(PROC_ALL_PIDS), 0, &pids, Int32(pids.count * MemoryLayout<pid_t>.size))
         guard got > 0 else { return [] }
-        var out: [[String]] = []
+        var out: [LocalModelProcessEntry] = []
         var nameBuf = [CChar](repeating: 0, count: 256)
         for pid in pids.prefix(Int(got) / MemoryLayout<pid_t>.size) where pid > 0 {
-            guard proc_name(pid, &nameBuf, UInt32(nameBuf.count)) > 0,
-                  Self.isPythonName(String(cString: nameBuf)),
-                  let argv = Self.readArguments(pid: pid) else { continue }
-            out.append(argv)
+            guard proc_name(pid, &nameBuf, UInt32(nameBuf.count)) > 0 else { continue }
+            let name = String(cString: nameBuf)
+            guard accepting(name), let argv = Self.readArguments(pid: pid) else { continue }
+            out.append(LocalModelProcessEntry(procName: name, argv: argv))
         }
         return out
     }
@@ -233,6 +259,11 @@ public enum LocalModelProcessParser {
         if argv.contains(where: { $0.contains("iris-3b-turbo") && $0.hasSuffix("sample.py") }) {
             return info("Iris-3B", "Torch")
         }
+        // FastH3 네이티브: 판정은 argv[0] 만 본다(프롬프트·출력 경로에 h3 단어가 섞여도 잡히지 않게).
+        if let exe = argv.first, exe.split(separator: "/").last == "h3",
+           argv.contains("--fasth3") || exe.contains("h3-metal") {
+            return info("MiniMax-H3", "Metal")
+        }
         return nil
     }
 
@@ -258,12 +289,17 @@ public struct LocalModelProvider: Sendable {
     private let source: any LocalModelHTTPSource
     private let endpoints: [LocalModelEndpoint]
     private let processes: any LocalModelProcessSource
+    private let configLoader: LocalModelConfigLoader
     public init(source: any LocalModelHTTPSource = LocalModelHTTPClient(), endpoints: [LocalModelEndpoint] = LocalModelEndpoint.defaults,
-                processes: any LocalModelProcessSource = LibprocArgvSource()) {
-        self.source = source; self.endpoints = endpoints; self.processes = processes
+                processes: any LocalModelProcessSource = LibprocArgvSource(),
+                configLoader: LocalModelConfigLoader = LocalModelConfigLoader()) {
+        self.source = source; self.endpoints = endpoints; self.processes = processes; self.configLoader = configLoader
     }
 
     public func sample(now: Date = Date()) async -> Reading<[LocalModelInfo]> {
+        // 사용자 설정은 호출마다 다시 읽는다(재시작 불필요). 내장 목록에 더하기만 한다.
+        let config = configLoader.load()
+        let endpoints = config.mergedEndpoints(into: self.endpoints)
         let results = await withTaskGroup(of: ([LocalModelInfo], Bool).self, returning: [([LocalModelInfo], Bool)].self) { group in
             for endpoint in endpoints {
                 group.addTask {
@@ -276,9 +312,13 @@ public struct LocalModelProvider: Sendable {
             // 포트 없는 프로세스: 읽기 실패는 조용히 건너뛰므로 실패 플래그는 항상 false.
             group.addTask {
                 var seen = Set<String>()
-                let infos = processes.candidateArguments().flatMap { argv in
+                let builtIn = processes.candidateArguments().flatMap { argv in
                     [LocalModelProcessParser.audioModel(argv: argv), LocalModelProcessParser.generatorModel(argv: argv)].compactMap { $0 }
-                }.filter { seen.insert($0.name).inserted }
+                }
+                let configured = config.processes.isEmpty ? [] : processes.configuredCandidates(procNames: config.processNames)
+                    .flatMap { config.models(procName: $0.procName, argv: $0.argv) }
+                // 내장 판정이 먼저 — 이름이 겹치면 내장 결과가 남는다.
+                let infos = (builtIn + configured).filter { seen.insert($0.name).inserted }
                 return (infos, false)
             }
             var results: [([LocalModelInfo], Bool)] = []

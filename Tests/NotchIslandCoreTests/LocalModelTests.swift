@@ -1,6 +1,8 @@
 import XCTest
 @testable import NotchIslandCore
 
+private let noLocalModelConfig = LocalModelConfigLoader(url: URL(fileURLWithPath: "/nonexistent/notch-island-test/local-models.json"))
+
 final class LocalModelTests: XCTestCase {
     private func data(_ json: String) -> Data { Data(json.utf8) }
 
@@ -56,7 +58,7 @@ final class LocalModelTests: XCTestCase {
     func testVisionSampleRemovesUnloadedModelWithoutFallingBackToCatalog() async {
         let http = VisionHealthHTTP()
         let endpoint = LocalModelEndpoint.defaults.first { $0.port == 8080 }!
-        let provider = LocalModelProvider(source: http, endpoints: [endpoint], processes: NoLocalModelProcesses())
+        let provider = LocalModelProvider(source: http, endpoints: [endpoint], processes: NoLocalModelProcesses(), configLoader: noLocalModelConfig)
         let loaded = await provider.sample()
         XCTAssertEqual(loaded.value?.map(\.name), ["org/active-model"])
         await http.unload()
@@ -130,10 +132,10 @@ final class LocalModelTests: XCTestCase {
     }
 
     func testAbsentServersAndFailedRequestsRemainDistinct() async {
-        let absent = await LocalModelProvider(source: StubHTTP(), processes: NoLocalModelProcesses()).sample()
+        let absent = await LocalModelProvider(source: StubHTTP(), processes: NoLocalModelProcesses(), configLoader: noLocalModelConfig).sample()
         XCTAssertEqual(absent.status, .ok)
         XCTAssertEqual(absent.value, [])
-        let failed = await LocalModelProvider(source: StubHTTP(fail: true), processes: NoLocalModelProcesses()).sample()
+        let failed = await LocalModelProvider(source: StubHTTP(fail: true), processes: NoLocalModelProcesses(), configLoader: noLocalModelConfig).sample()
         guard case .failed = failed.status else { return XCTFail("실패를 모델 없음으로 위장하면 안 됨") }
         XCTAssertNil(failed.value)
     }
@@ -222,7 +224,7 @@ final class LocalModelTests: XCTestCase {
     }
 
     func testSampleMergesProcessesWithServersAndDedupes() async {
-        let p = LocalModelProvider(source: StubHTTP(), processes: FakeProcesses(argvs: [Self.voxArgv, Self.voxArgv, ["python", "-c", "print(1)"]]))
+        let p = LocalModelProvider(source: StubHTTP(), processes: FakeProcesses(argvs: [Self.voxArgv, Self.voxArgv, ["python", "-c", "print(1)"]]), configLoader: noLocalModelConfig)
         let r = await p.sample()
         XCTAssertEqual(r.status, .ok)
         XCTAssertEqual(r.value?.map(\.name), ["VoxCPM2-8bit"])
@@ -241,6 +243,54 @@ final class LocalModelTests: XCTestCase {
         let m = LocalModelProcessParser.generatorModel(argv: Self.minimaxArgv)
         XCTAssertEqual(m, LocalModelInfo(name: "MiniMax-H3", engine: "MLX", port: 0, activity: "생성 중"))
         XCTAssertNil(LocalModelProcessParser.audioModel(argv: Self.minimaxArgv))
+    }
+
+    /// FastH3: 파이썬이 아닌 Metal 네이티브 실행 파일(proc_name `h3`).
+    private static let fastH3Argv = [
+        "/Users/mighty/local-ai-tests/h3-metal/h3",
+        "-d", "/Users/mighty/.video-core/models/fasth3/MiniMax-H3", "--fasth3",
+        "-p", "A hand-drawn anime fox running through a snowy forest, cinematic lighting",
+        "--first-frame", "/Users/mighty/ComfyUI-Shared/input/first.png",
+        "--width", "672", "--height", "1152", "--frames", "73", "--seed", "7",
+        "-o", "/Users/mighty/ComfyUI-Shared/output/fox.mp4",
+    ]
+
+    func testFastH3NativeArgvIsDetected() {
+        let m = LocalModelProcessParser.generatorModel(argv: Self.fastH3Argv)
+        XCTAssertEqual(m?.name, "MiniMax-H3")
+        XCTAssertEqual(m?.engine, "Metal")
+        XCTAssertEqual(m?.activity, "생성 중")
+        XCTAssertEqual(m?.port, 0)
+        XCTAssertNil(LocalModelProcessParser.audioModel(argv: Self.fastH3Argv))
+    }
+
+    func testFastH3WordsInOtherArgvDoNotMatch() {
+        // argv[0] 이 python3 이면 프롬프트·인자에 --fasth3 / h3-metal/h3 가 섞여도 잡히지 않는다.
+        XCTAssertNil(LocalModelProcessParser.generatorModel(argv: [
+            "python3", "/Users/mighty/Code/other/run.py", "--fasth3",
+            "-p", "run /Users/mighty/local-ai-tests/h3-metal/h3 --fasth3 now",
+        ]))
+        // argv[0] 이 h3 여도 --fasth3 도 h3-metal 도 전혀 없으면 다른 프로그램이다.
+        XCTAssertNil(LocalModelProcessParser.generatorModel(argv: ["/usr/bin/h3", "--version"]))
+        // argv[0] 마지막 조각이 정확히 h3 가 아니면(h3x, h3-metal 디렉터리의 다른 실행 파일) 잡히지 않는다.
+        XCTAssertNil(LocalModelProcessParser.generatorModel(argv: ["/Users/mighty/local-ai-tests/h3-metal/h3x", "--fasth3"]))
+        XCTAssertNil(LocalModelProcessParser.generatorModel(argv: ["/Users/mighty/local-ai-tests/h3-metal/tool", "-p", "h3"]))
+    }
+
+    func testFastH3IsDetectedByDirectoryEvenWithoutFlag() {
+        let m = LocalModelProcessParser.generatorModel(argv: ["/Users/mighty/local-ai-tests/h3-metal/h3", "-d", "/models/MiniMax-H3"])
+        XCTAssertEqual(m?.name, "MiniMax-H3")
+        XCTAssertEqual(m?.engine, "Metal")
+    }
+
+    func testCandidateNameFilterPassesPythonAndExactH3Only() {
+        XCTAssertTrue(LibprocArgvSource.isCandidateName("h3"))
+        XCTAssertTrue(LibprocArgvSource.isCandidateName("python3"))
+        XCTAssertTrue(LibprocArgvSource.isCandidateName("Python"))
+        XCTAssertFalse(LibprocArgvSource.isCandidateName("h3x"))
+        XCTAssertFalse(LibprocArgvSource.isCandidateName("xh3"))
+        XCTAssertFalse(LibprocArgvSource.isCandidateName("H3"))
+        XCTAssertFalse(LibprocArgvSource.isCandidateName("node"))
     }
 
     func testMfluxAndIrisGeneratorArgvAreDetected() {
@@ -268,11 +318,19 @@ final class LocalModelTests: XCTestCase {
     }
 
     func testSampleCollectsGeneratorsAlongsideAudio() async {
-        let p = LocalModelProvider(source: StubHTTP(), processes: FakeProcesses(argvs: [Self.voxArgv, Self.minimaxArgv, Self.minimaxArgv, ["python3", "-m", "http.server"]]))
+        let p = LocalModelProvider(source: StubHTTP(), processes: FakeProcesses(argvs: [Self.voxArgv, Self.minimaxArgv, Self.minimaxArgv, ["python3", "-m", "http.server"]]), configLoader: noLocalModelConfig)
         let r = await p.sample()
         XCTAssertEqual(r.status, .ok)
         XCTAssertEqual(Set(r.value?.map(\.name) ?? []), ["VoxCPM2-8bit", "MiniMax-H3"])
         XCTAssertEqual(r.value?.count, 2)
+    }
+
+    func testSampleShowsFastH3FromProcessesAndDedupes() async {
+        let p = LocalModelProvider(source: StubHTTP(), processes: FakeProcesses(argvs: [Self.fastH3Argv, Self.fastH3Argv]), configLoader: noLocalModelConfig)
+        let r = await p.sample()
+        XCTAssertEqual(r.status, .ok)
+        XCTAssertEqual(r.value?.map(\.name), ["MiniMax-H3"])
+        XCTAssertEqual(r.value?.first?.detail, "Metal · 생성 중")
     }
 
     private struct ServerHTTP: LocalModelHTTPSource {
@@ -282,7 +340,7 @@ final class LocalModelTests: XCTestCase {
     }
 
     func testProcessModelsSortAfterServers() async {
-        let p = LocalModelProvider(source: ServerHTTP(), processes: FakeProcesses(argvs: [Self.voxArgv]))
+        let p = LocalModelProvider(source: ServerHTTP(), processes: FakeProcesses(argvs: [Self.voxArgv]), configLoader: noLocalModelConfig)
         let r = await p.sample()
         XCTAssertEqual(r.value?.map(\.name), ["org/Test-Model", "VoxCPM2-8bit"])
     }
