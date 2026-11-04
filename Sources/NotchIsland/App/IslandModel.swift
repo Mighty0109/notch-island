@@ -531,9 +531,8 @@ final class IslandModel: ObservableObject {
         }
         let cw = HeadSizing.wings(w, side: side, open: false), ow = HeadSizing.wings(w, side: side, open: true)
         let cExtra = lidAwakeStatus.state.isEnabled ? Self.lidAwakeIconWidth + HeadSpacing.collapsed.slotGap : 0
-        let oExtra = lidAwakeStatus.state.isEnabled ? Self.lidAwakeIconWidth + HeadSpacing.open.slotGap : 0
         let c = IslandLayout.Wings(left: ceil(cw.left + cExtra), right: ceil(cw.right))
-        let o = IslandLayout.Wings(left: ceil(ow.left + oExtra), right: ceil(ow.right))
+        let o = IslandLayout.Wings(left: ceil(ow.left), right: ceil(ow.right))
         if c != wings.collapsed || o != wings.open {
             setAnimated { self.wings = (c, o) }
             onLayoutChange?()

@@ -6,6 +6,57 @@ import NotchIslandCore
 
 @MainActor
 final class LidAwakeFooterTests: XCTestCase {
+    func testLidAwakePreservesOpenWingsAndExtentsForBothMemorySides() async throws {
+        for job in [false, true] {
+            let model = try makeHeadModel(job: job)
+            defer { model.stop() }
+            model.click(.head)
+            XCTAssertTrue(model.phase.isOpen)
+            XCTAssertEqual(model.memorySide, job ? .left : .right)
+            XCTAssertEqual(model.job != nil, job)
+            let before = model.layout
+
+            model.toggleLidAwake()
+            try await waitFor { model.lidAwakeStatus.state.isEnabled && !model.lidAwakeStatus.isBusy }
+
+            XCTAssertEqual(model.wings.open, before.wingsOpen, "덮개 토글은 펼침 날개 폭을 바꾸면 안 됨: job=\(job)")
+            XCTAssertEqual(model.layout.openExtents.left, before.openExtents.left, "펼침 왼쪽 끝: job=\(job)")
+            XCTAssertEqual(model.layout.openExtents.right, before.openExtents.right, "펼침 오른쪽 끝: job=\(job)")
+            XCTAssertEqual(model.wings.collapsed.left - before.wingsCollapsed.left,
+                           IslandModel.lidAwakeIconWidth + HeadSpacing.collapsed.slotGap)
+            XCTAssertEqual(model.wings.collapsed.right, before.wingsCollapsed.right)
+
+            model.toggleLidAwake()
+            try await waitFor { !model.lidAwakeStatus.state.isEnabled && !model.lidAwakeStatus.isBusy }
+            XCTAssertEqual(model.layout, before)
+        }
+    }
+
+    func testOpenHeadPixelsStayIdenticalWhenLidAwakeIsToggled() async throws {
+        for job in [false, true] {
+            let model = try makeHeadModel(job: job)
+            defer { model.stop() }
+            model.click(.head)
+            XCTAssertTrue(model.phase.isOpen)
+            XCTAssertEqual(model.memorySide, job ? .left : .right)
+            let before = try await settledHeadPixels(model)
+            XCTAssertGreaterThan(before.filter { $0 != before[0] }.count, 20, "실제 머리줄 내용이 렌더되어야 함")
+
+            model.toggleLidAwake()
+            try await waitFor { model.lidAwakeStatus.state.isEnabled && !model.lidAwakeStatus.isBusy }
+            let on = try await settledHeadPixels(model)
+            XCTAssertEqual(on.count, before.count)
+            XCTAssertEqual(zip(before, on).filter { $0 != $1 }.count, 0,
+                           "펼침 머리줄에는 해 아이콘·추가 여백이 없어야 함: job=\(job)")
+
+            model.toggleLidAwake()
+            try await waitFor { !model.lidAwakeStatus.state.isEnabled && !model.lidAwakeStatus.isBusy }
+            let after = try await settledHeadPixels(model)
+            XCTAssertEqual(after.count, before.count)
+            XCTAssertEqual(zip(before, after).filter { $0 != $1 }.count, 0, "끄면 펼침 머리줄 픽셀을 그대로 복원")
+        }
+    }
+
     func testOffFooterActionPreservesExistingWidthAndPixels() throws {
         for sensor in [nil, "fan 확인 중", "fan 100%", "fan 정지", "fan —"] as [String?] {
             let texts = PowerlineTexts(clk: "23:59:59", mem: "mem 127.9/128G ◆",
@@ -99,6 +150,21 @@ final class LidAwakeFooterTests: XCTestCase {
         XCTAssertTrue(model.lidAwakeMenuTitle.contains("켜기"))
     }
 
+    private func makeHeadModel(job: Bool) throws -> IslandModel {
+        let suite = "com.mighty.notch-island.tests.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        addTeardownBlock { defaults.removePersistentDomain(forName: suite) }
+        let settings = SettingsStore(defaults: defaults)
+        settings.hoverExpand = false
+        settings.localModelEnabled = false
+        let controller = LidAwakeTestController()
+        let model = IslandModel(settings: settings, sensors: nil, lidAwake: controller, lidAwakeNow: { controller.now })
+        model.debugForceReduceMotion()
+        if job { model.debugToggleCharging() } else { model.debugSuppressJob() }
+        model.refreshMemorySide()
+        return model
+    }
+
     private func waitFor(_ condition: () -> Bool) async throws {
         for _ in 0..<200 {
             if condition() { return }
@@ -113,7 +179,7 @@ final class LidAwakeFooterTests: XCTestCase {
         var last = try headPixels(model), stableSince = Date()
         while Date().timeIntervalSince(stableSince) < 0.3 {
             guard Date().timeIntervalSince(start) < 3 else {
-                XCTFail("접힘 줄 렌더가 3초 안에 안정되지 않음"); return last
+                XCTFail("머리줄 렌더가 3초 안에 안정되지 않음"); return last
             }
             try await Task.sleep(nanoseconds: 50_000_000)
             let next = try headPixels(model)
@@ -124,9 +190,13 @@ final class LidAwakeFooterTests: XCTestCase {
 
     private func headPixels(_ model: IslandModel) throws -> [Data] {
         let layout = model.layout
-        let view = HeadStrip(model: model, wingLeft: layout.wingsCollapsed.left,
-                             wingRight: layout.wingsCollapsed.right, notchWidth: layout.notchWidth)
-            .frame(width: layout.wingsCollapsed.left + layout.notchWidth + layout.wingsCollapsed.right,
+        let wings = model.phase.isOpen
+            ? IslandLayout.Wings(left: layout.openExtents.left - layout.notchWidth / 2,
+                                 right: layout.openExtents.right - layout.notchWidth / 2)
+            : layout.wingsCollapsed
+        let view = HeadStrip(model: model, wingLeft: wings.left,
+                             wingRight: wings.right, notchWidth: layout.notchWidth)
+            .frame(width: wings.left + layout.notchWidth + wings.right,
                    height: layout.notchHeight)
             .frame(width: 900, height: 40).background(Color.black)
         return try columns(view)

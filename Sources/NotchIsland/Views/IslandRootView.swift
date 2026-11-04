@@ -162,7 +162,7 @@ struct HeadStrip: View {
 
     @ViewBuilder
     private func leftContent(onRight: Bool, spacing: HeadSpacing) -> some View {
-        if model.lidAwakeStatus.state.isEnabled {
+        if !model.phase.isOpen && model.lidAwakeStatus.state.isEnabled {
             // 기존 슬롯 묶음은 그대로 두고 추가 폭에만 표시한다. 빈 조건부 슬롯이나 제거 페이드를 남기지 않는다.
             leftSlots(onRight: onRight, spacing: spacing)
                 .padding(.trailing, IslandModel.lidAwakeIconWidth + spacing.slotGap)
@@ -175,7 +175,7 @@ struct HeadStrip: View {
                 }
                 .transition(.identity)
         } else {
-            // 꺼짐에는 원래 HStack만 반환한다(아이콘 폭·여백·overlay 없음).
+            // 펼침과 꺼짐에는 원래 HStack만 반환한다(아이콘 폭·여백·overlay 없음).
             leftSlots(onRight: onRight, spacing: spacing)
         }
     }
