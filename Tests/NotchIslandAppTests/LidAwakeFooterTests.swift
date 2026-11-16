@@ -105,7 +105,7 @@ final class LidAwakeFooterTests: XCTestCase {
             let settings = SettingsStore(defaults: d)
             settings.hoverExpand = false
             let controller = LidAwakeTestController()
-            let model = IslandModel(settings: settings, sensors: nil, lidAwake: controller, lidAwakeNow: { controller.now })
+            let model = IslandModel(settings: settings, sensors: nil, lidAwake: controller)
             model.debugForceReduceMotion()
             if job { model.debugToggleCharging() }
             model.refreshMemorySide()
@@ -158,7 +158,7 @@ final class LidAwakeFooterTests: XCTestCase {
         settings.hoverExpand = false
         settings.localModelEnabled = false
         let controller = LidAwakeTestController()
-        let model = IslandModel(settings: settings, sensors: nil, lidAwake: controller, lidAwakeNow: { controller.now })
+        let model = IslandModel(settings: settings, sensors: nil, lidAwake: controller)
         model.debugForceReduceMotion()
         if job { model.debugToggleCharging() } else { model.debugSuppressJob() }
         model.refreshMemorySide()

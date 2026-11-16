@@ -44,8 +44,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
     }
 
+    func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
+        guard let model, model.lidAwakeAvailable else { return .terminateNow }
+        model.disableLidAwakeForTermination { sender.reply(toApplicationShouldTerminate: true) }
+        return .terminateLater
+    }
+
     func applicationWillTerminate(_ notification: Notification) {
-        model?.disableLidAwakeOnTermination()
         model?.stop()
         panelController?.tearDown()
     }

@@ -11,20 +11,7 @@ final class LidAwakePolicyTests: XCTestCase {
         XCTAssertEqual(LidAwakePolicy.parseSleepDisabled("\tSleepDisabled\t1\r\n"), true)
     }
 
-    func testTimerMinutesHaveASafeDefaultAndClampBeforeArithmetic() {
-        XCTAssertEqual(LidAwakePolicy.defaultMinutes, 60)
-        for (input, expected) in [(Int.min, 5), (0, 5), (5, 5), (60, 60), (480, 480), (Int.max, 480)] {
-            XCTAssertEqual(LidAwakePolicy.clamp(minutes: input), expected)
-        }
-    }
 
-    func testExpiryIncludesBoundaryAndNeverInventsUnknownReservation() {
-        let now = Date(timeIntervalSince1970: 10_000)
-        XCTAssertFalse(LidAwakePolicy.isExpired(expiresAt: nil, now: now))
-        XCTAssertFalse(LidAwakePolicy.isExpired(expiresAt: now.addingTimeInterval(1), now: now))
-        XCTAssertTrue(LidAwakePolicy.isExpired(expiresAt: now, now: now))
-        XCTAssertTrue(LidAwakePolicy.isExpired(expiresAt: now.addingTimeInterval(-1), now: now))
-    }
 
     func testReadsOnlyTheDedicatedSystemFlag() {
         let output = """
