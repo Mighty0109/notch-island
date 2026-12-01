@@ -59,8 +59,7 @@ final class LidAwakeHeadButtonTests: XCTestCase {
         addTeardownBlock { d.removePersistentDomain(forName: suite) }
         let settings = SettingsStore(defaults: d)
         settings.hoverExpand = false
-        let model = IslandModel(settings: settings, sensors: nil, lidAwake: controller,
-                                lidAwakeNow: { controller?.now ?? Date(timeIntervalSince1970: 1_000) })
+        let model = IslandModel(settings: settings, sensors: nil, lidAwake: controller)
         model.debugForceReduceMotion()
         return model
     }

@@ -23,17 +23,6 @@ final class LidAwakeCommandRunnerTests: XCTestCase {
         XCTAssertEqual(err.utf8.count, 65_536)
     }
 
-    func testCommandIdentityUsesTheFullSingleLineShellArguments() throws {
-        // 예약 명령 대신 읽기 전용 ps 만 실행해 macOS 의 argv 표시 계약을 확인한다.
-        let body = "/bin/ps -ww -p \"$$\" -o command=; :"
-        let result = SystemLidAwakeCommandRunner().run(executable: "/bin/sh",
-            arguments: ["-c", body, LidAwakeScripts.marker, "60"], timeout: 2)
-        if case .completed(_, let output, let error) = result,
-           output.isEmpty, error.contains("/bin/ps: Operation not permitted") {
-            throw XCTSkip("현재 실행 샌드박스가 ps 를 금지한다. 전체 명령줄 표시는 실기 확인 필요")
-        }
-        XCTAssertEqual(result, .completed(exitCode: 0, stdout: "/bin/sh -c \(body) \(LidAwakeScripts.marker) 60\n", stderr: ""))
-    }
 
     func testCapturesBothStreamsAndExitStatus() {
         let result = SystemLidAwakeCommandRunner().run(executable: "/bin/sh",

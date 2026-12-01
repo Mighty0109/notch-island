@@ -8,9 +8,7 @@ final class LidAwakeTestController: LidAwakeControlling {
     private let lock = NSLock()
     private var storedRead: LidAwakeResult = .success(LidAwakeState())
     private var storedCalls: [String] = []
-    var now = Date(timeIntervalSince1970: 1_000)
     var failure: String?
-    var silentFailure: String?
     var firstEnableGate: DispatchSemaphore?
     var readResult: LidAwakeResult {
         get { lock.withLock { storedRead } }
@@ -20,15 +18,15 @@ final class LidAwakeTestController: LidAwakeControlling {
     func readState() -> LidAwakeResult {
         lock.withLock { storedCalls.append("read"); return storedRead }
     }
-    func enable(minutes: Int) -> LidAwakeResult {
+    func enable() -> LidAwakeResult {
         let first = lock.withLock {
-            storedCalls.append("enable:\(minutes)")
-            return storedCalls.filter { $0.hasPrefix("enable:") }.count == 1
+            storedCalls.append("enable")
+            return storedCalls.filter { $0 == "enable" }.count == 1
         }
         if first { _ = firstEnableGate?.wait(timeout: .now() + 2) }
         return lock.withLock {
             if let failure { return .failure(failure) }
-            let state = LidAwakeState(isEnabled: true, expiresAt: now.addingTimeInterval(Double(minutes * 60)))
+            let state = LidAwakeState(isEnabled: true)
             storedRead = .success(LidAwakeState(isEnabled: true))
             return .success(state)
         }
@@ -41,47 +39,19 @@ final class LidAwakeTestController: LidAwakeControlling {
             return storedRead
         }
     }
-    func disableSilently() -> LidAwakeResult {
-        lock.withLock {
-            storedCalls.append("silent")
-            if let silentFailure { return .failure(silentFailure) }
-            storedRead = .success(LidAwakeState())
-            return storedRead
-        }
-    }
-}
 
-final class LidAwakeTestScheduler: NotchIslandCore.Scheduler {
-    final class Token: NotchIslandCore.Cancellable {
-        var cancelled = false
-        func cancel() { cancelled = true }
-    }
-    var items: [(delay: TimeInterval, token: Token, action: () -> Void)] = []
-    func schedule(after seconds: TimeInterval, _ block: @escaping () -> Void) -> NotchIslandCore.Cancellable {
-        let token = Token()
-        items.append((seconds, token, block))
-        return token
-    }
-    var activeCount: Int { items.filter { !$0.token.cancelled }.count }
-    func fire() {
-        let pending = items
-        items.removeAll()
-        for item in pending where !item.token.cancelled { item.action() }
-    }
 }
 
 @MainActor
 final class LidAwakeModelTests: XCTestCase {
-    private func makeModel(_ controller: LidAwakeTestController, scheduler: NotchIslandCore.Scheduler = DispatchScheduler(),
-                           now: (() -> Date)? = nil) -> (IslandModel, SettingsStore) {
+    private func makeModel(_ controller: LidAwakeTestController) -> (IslandModel, SettingsStore) {
         let suite = "com.mighty.notch-island.tests.\(UUID().uuidString)"
         let d = UserDefaults(suiteName: suite)!
         addTeardownBlock { d.removePersistentDomain(forName: suite) }
         let settings = SettingsStore(defaults: d)
         settings.hoverExpand = false
         settings.localModelEnabled = false
-        let model = IslandModel(settings: settings, sensors: nil, lidAwake: controller,
-                                lidAwakeNow: now ?? { controller.now }, lidAwakeScheduler: scheduler)
+        let model = IslandModel(settings: settings, sensors: nil, lidAwake: controller)
         return (model, settings)
     }
 
@@ -93,37 +63,31 @@ final class LidAwakeModelTests: XCTestCase {
         XCTFail("모델 작업이 완료되지 않음", file: file, line: line)
     }
 
-    func testEnableDisableAndDuplicateClickHaveOneOperationAndPersistExpiry() async throws {
+    func testEnableDisableAndDuplicateClickHaveOneOperation() async throws {
         let controller = LidAwakeTestController()
-        let timer = LidAwakeTestScheduler()
-        let (model, settings) = makeModel(controller, scheduler: timer)
+        let (model, _) = makeModel(controller)
         XCTAssertNil(model.lidAwakeText)
         model.toggleLidAwake()
         model.toggleLidAwake()
         XCTAssertTrue(model.lidAwakeStatus.isBusy)
         try await waitFor { model.lidAwakeStatus.state.isEnabled && !model.lidAwakeStatus.isBusy }
-        XCTAssertEqual(controller.calls, ["enable:60"])
-        XCTAssertEqual(settings.lidAwakeExpiresAt, controller.now.addingTimeInterval(3600))
+        XCTAssertEqual(controller.calls, ["enable"])
         XCTAssertEqual(model.lidAwakeText, "덮개")
-        XCTAssertEqual(timer.activeCount, 1)
         model.toggleLidAwake()
         try await waitFor { !model.lidAwakeStatus.state.isEnabled && !model.lidAwakeStatus.isBusy }
-        XCTAssertEqual(controller.calls, ["enable:60", "disable"])
-        XCTAssertNil(settings.lidAwakeExpiresAt)
+        XCTAssertEqual(controller.calls, ["enable", "disable"])
         XCTAssertNil(model.lidAwakeText)
-        XCTAssertEqual(timer.activeCount, 0)
     }
 
     func testCancelAndFailureStayOffAndShowOneLine() async throws {
         for reason in ["관리자 인증이 취소되었습니다.", "권한 거부\n다시 시도하세요."] {
             let controller = LidAwakeTestController()
             controller.failure = reason
-            let (model, settings) = makeModel(controller)
+            let (model, _) = makeModel(controller)
             model.toggleLidAwake()
             try await waitFor { model.lidAwakeStatus.error != nil }
             XCTAssertFalse(model.lidAwakeStatus.state.isEnabled)
             XCTAssertNil(model.lidAwakeText)
-            XCTAssertNil(settings.lidAwakeExpiresAt)
             XCTAssertFalse(model.lidAwakeHelp.contains("\n"))
             XCTAssertFalse(model.lidAwakeStatus.isBusy)
         }
@@ -136,8 +100,6 @@ final class LidAwakeModelTests: XCTestCase {
         model.start()
         defer { model.stop() }
         try await waitFor { model.lidAwakeStatus.state.isEnabled }
-        XCTAssertNil(model.lidAwakeStatus.state.expiresAt)
-        XCTAssertTrue(model.lidAwakeHelp.contains("예약 시각 알 수 없음"))
         controller.readResult = .failure("읽기 실패")
         model.refreshLidAwakeState()
         try await waitFor { model.lidAwakeStatus.error != nil }
@@ -146,51 +108,19 @@ final class LidAwakeModelTests: XCTestCase {
 
     func testFailedChangeFromOnRechecksActualValueAndKeepsTheErrorVisible() async throws {
         let controller = LidAwakeTestController()
-        let (model, settings) = makeModel(controller)
+        let (model, _) = makeModel(controller)
         model.toggleLidAwake()
         try await waitFor { model.lidAwakeStatus.state.isEnabled && !model.lidAwakeStatus.isBusy }
-        controller.failure = "예약 정리에 실패했습니다."
+        controller.failure = "권한 실패"
         controller.readResult = .success(LidAwakeState())
         model.toggleLidAwake()
         try await waitFor { !model.lidAwakeStatus.state.isEnabled && model.lidAwakeStatus.error != nil }
-        XCTAssertEqual(controller.calls, ["enable:60", "disable", "read"])
+        XCTAssertEqual(controller.calls, ["enable", "disable", "read"])
         XCTAssertEqual(model.lidAwakeStatus.error, controller.failure)
-        XCTAssertNil(settings.lidAwakeExpiresAt)
         XCTAssertNil(model.lidAwakeText)
     }
 
-    func testRestoredExpiryOneShotReadsActualOffWithoutAuthorization() async throws {
-        let controller = LidAwakeTestController()
-        let timer = LidAwakeTestScheduler()
-        var now = controller.now
-        let (model, settings) = makeModel(controller, scheduler: timer, now: { now })
-        settings.lidAwakeExpiresAt = now.addingTimeInterval(300)
-        controller.readResult = .success(LidAwakeState(isEnabled: true))
-        model.refreshLidAwakeState()
-        try await waitFor { model.lidAwakeStatus.state.isEnabled }
-        XCTAssertEqual(model.lidAwakeStatus.state.expiresAt, settings.lidAwakeExpiresAt)
-        XCTAssertEqual(timer.activeCount, 1)
-        XCTAssertEqual(timer.items.last?.delay, 301)
-        now = now.addingTimeInterval(301)
-        controller.readResult = .success(LidAwakeState())
-        timer.fire()
-        try await waitFor { !model.lidAwakeStatus.state.isEnabled }
-        XCTAssertEqual(controller.calls, ["read", "read"])
-        XCTAssertNil(settings.lidAwakeExpiresAt)
-        XCTAssertEqual(timer.activeCount, 0)
-    }
 
-    func testExpiredReservationDoesNotHideActualOnOrSchedulePolling() async throws {
-        let controller = LidAwakeTestController()
-        let timer = LidAwakeTestScheduler()
-        let (model, settings) = makeModel(controller, scheduler: timer)
-        settings.lidAwakeExpiresAt = controller.now.addingTimeInterval(-1)
-        controller.readResult = .success(LidAwakeState(isEnabled: true))
-        model.refreshLidAwakeState()
-        try await waitFor { model.lidAwakeStatus.state.isEnabled }
-        XCTAssertTrue(model.lidAwakeHelp.contains("자동 해제 확인 필요"))
-        XCTAssertEqual(timer.activeCount, 0)
-    }
 
     func testRepeatedReadsPublishNothingAndWakeAndOpeningReadOnce() async throws {
         let controller = LidAwakeTestController()
@@ -212,53 +142,98 @@ final class LidAwakeModelTests: XCTestCase {
         model.close()
     }
 
-    func testChangingDurationReplacesActiveReservationWithOneOperation() async throws {
+
+
+
+    func testHelpTextHasNoMinutesOrAutomaticRelease() async throws {
         let controller = LidAwakeTestController()
-        let (model, settings) = makeModel(controller)
+        let (model, _) = makeModel(controller)
+        XCTAssertEqual(model.lidAwakeHelp, "덮개 닫아도 안 자기")
         model.toggleLidAwake()
         try await waitFor { model.lidAwakeStatus.state.isEnabled && !model.lidAwakeStatus.isBusy }
-        settings.lidAwakeMinutes = 90
-        settings.lidAwakeMinutes = 120
-        try await waitFor { controller.calls.contains("enable:120") && !model.lidAwakeStatus.isBusy }
-        XCTAssertEqual(controller.calls, ["enable:60", "enable:120"])
-        XCTAssertEqual(settings.lidAwakeExpiresAt, controller.now.addingTimeInterval(7200))
-        model.stop()
+        XCTAssertEqual(model.lidAwakeHelp, "덮개 닫아도 안 자기 켜짐 · 직접 끌 때까지 유지")
     }
 
-    func testDurationChangedDuringAuthorizationUsesLatestValueWithoutDuplicatePrompt() async throws {
+    func testTerminationWhileOnDisablesOnceThroughPasswordPathAndFinishes() async throws {
+        let controller = LidAwakeTestController()
+        controller.readResult = .success(LidAwakeState(isEnabled: true))
+        let (model, _) = makeModel(controller)
+        var replies = 0
+        model.disableLidAwakeForTermination { replies += 1 }
+        model.disableLidAwakeForTermination { replies += 1 }
+        try await waitFor { replies == 2 }
+        XCTAssertEqual(controller.calls, ["read", "disable"])
+        XCTAssertFalse(model.lidAwakeStatus.state.isEnabled)
+        model.disableLidAwakeForTermination { replies += 1 }
+        XCTAssertEqual(replies, 3)
+        XCTAssertEqual(controller.calls, ["read", "disable"])
+    }
+
+    func testTerminationCancelledStillFinishesAndLeavesItOn() async throws {
+        for reason in ["취소", "실패", "시간 초과"] {
+            let controller = LidAwakeTestController()
+            controller.readResult = .success(LidAwakeState(isEnabled: true))
+            controller.failure = reason
+            let (model, _) = makeModel(controller)
+            var replies = 0
+            model.disableLidAwakeForTermination { replies += 1 }
+            try await waitFor { replies == 1 }
+            XCTAssertEqual(controller.calls, ["read", "disable"])
+            XCTAssertTrue(model.lidAwakeStatus.state.isEnabled)
+            XCTAssertEqual(model.lidAwakeStatus.error, reason)
+        }
+    }
+
+    func testTerminationWhileOffNeverPromptsAndFinishes() async throws {
+        let controller = LidAwakeTestController()
+        let (model, _) = makeModel(controller)
+        var replies = 0
+        model.disableLidAwakeForTermination { replies += 1 }
+        try await waitFor { replies == 1 }
+        XCTAssertEqual(controller.calls, ["read"])
+        XCTAssertFalse(model.lidAwakeStatus.state.isEnabled)
+    }
+
+    func testTerminationReadFailureUsesLastStateAndAlwaysReplies() async throws {
+        for wasOn in [false, true] {
+            let controller = LidAwakeTestController()
+            let (model, _) = makeModel(controller)
+            if wasOn {
+                model.toggleLidAwake()
+                try await waitFor { model.lidAwakeStatus.state.isEnabled && !model.lidAwakeStatus.isBusy }
+            }
+            controller.readResult = .failure("읽기 실패")
+            var replies = 0
+            model.disableLidAwakeForTermination { replies += 1 }
+            try await waitFor { replies == 1 }
+            XCTAssertEqual(controller.calls, wasOn ? ["enable", "read", "disable"] : ["read"])
+        }
+    }
+
+    func testTerminationWithoutControllerRepliesImmediately() {
+        let suite = "com.mighty.notch-island.tests.\(UUID().uuidString)"
+        let d = UserDefaults(suiteName: suite)!
+        addTeardownBlock { d.removePersistentDomain(forName: suite) }
+        let model = IslandModel(settings: SettingsStore(defaults: d), sensors: nil)
+        var replies = 0
+        model.disableLidAwakeForTermination { replies += 1 }
+        XCTAssertEqual(replies, 1)
+    }
+
+    func testTerminationWaitsForInFlightEnable() async throws {
         let controller = LidAwakeTestController()
         let gate = DispatchSemaphore(value: 0)
         controller.firstEnableGate = gate
         defer { gate.signal() }
-        let (model, settings) = makeModel(controller)
+        let (model, _) = makeModel(controller)
         model.toggleLidAwake()
-        try await waitFor { controller.calls == ["enable:60"] }
-        settings.lidAwakeMinutes = 120
+        try await waitFor { controller.calls == ["enable"] }
+        var replies = 0
+        model.disableLidAwakeForTermination { replies += 1 }
         gate.signal()
-        try await waitFor { controller.calls.contains("enable:120") && !model.lidAwakeStatus.isBusy }
-        try await Task.sleep(nanoseconds: 500_000_000)
-        XCTAssertEqual(controller.calls, ["enable:60", "enable:120"], "자동 반영 뒤 설정 debounce가 추가 인증을 만들지 않아야 함")
-        XCTAssertEqual(settings.lidAwakeExpiresAt, controller.now.addingTimeInterval(7200))
-        model.stop()
+        try await waitFor { replies == 1 }
+        XCTAssertEqual(controller.calls, ["enable", "read", "disable"])
+        XCTAssertFalse(model.lidAwakeStatus.state.isEnabled)
     }
 
-    func testTerminationAttemptsSilentOnceAndFailureKeepsReservation() async throws {
-        for failure in [nil, "인증 없음"] as [String?] {
-            let controller = LidAwakeTestController()
-            controller.silentFailure = failure
-            let (model, settings) = makeModel(controller)
-            model.toggleLidAwake()
-            try await waitFor { model.lidAwakeStatus.state.isEnabled && !model.lidAwakeStatus.isBusy }
-            let expiry = settings.lidAwakeExpiresAt
-            model.disableLidAwakeOnTermination()
-            model.disableLidAwakeOnTermination()
-            XCTAssertEqual(controller.calls, ["enable:60", "silent"])
-            XCTAssertEqual(model.lidAwakeStatus.state.isEnabled, failure != nil)
-            XCTAssertEqual(settings.lidAwakeExpiresAt, failure == nil ? nil : expiry)
-        }
-        let controller = LidAwakeTestController()
-        let (off, _) = makeModel(controller)
-        off.disableLidAwakeOnTermination()
-        XCTAssertTrue(controller.calls.isEmpty)
-    }
 }

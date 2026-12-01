@@ -40,7 +40,7 @@ public struct SystemLidAwakeCommandRunner: LidAwakeCommandRunner {
         if timedOut, process.isRunning {
             process.terminate()
             if finished.wait(timeout: .now() + 0.1) == .timedOut, process.isRunning {
-                // 직접 실행한 자식만 종료한다. 인증된 예약은 표준 스트림을 닫은 별도 프로세스다.
+                // 직접 실행한 자식만 종료한다.
                 Darwin.kill(process.processIdentifier, SIGKILL)
                 _ = finished.wait(timeout: .now() + 0.1)
             }
