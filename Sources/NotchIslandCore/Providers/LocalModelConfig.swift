@@ -1,7 +1,7 @@
 import Foundation
 import Darwin
 
-/// 사용자 설정 파일(`~/.config/notch-island/local-models.json`)로 "local models" 칸에 항목을 **더한다**.
+/// 사용자 설정 파일(`~/.config/notch-island/local-models.json`)로 "local models" 항목과 표시 별명을 추가한다.
 /// 내장 포트·프로세스 규칙을 끄거나 덮어쓸 수 없고, 파일이 없거나 깨져도 내장 동작은 그대로다.
 public struct LocalModelConfig: Sendable, Equatable {
     /// 포트 없이 도는 생성 프로그램 한 줄. 판정은 전부 정확 일치(`==`)다 — 부분 문자열·접두 일치는 없다.
@@ -21,6 +21,7 @@ public struct LocalModelConfig: Sendable, Equatable {
 
     public var processes: [ProcessRule]
     public var endpoints: [LocalModelEndpoint]
+    public var aliases: [String: String] = [:]
 
     public static let empty = LocalModelConfig(processes: [], endpoints: [])
     public static let maxFileBytes = 64 * 1024
@@ -51,12 +52,19 @@ public struct LocalModelConfig: Sendable, Equatable {
         // 33번째부터는 유효 여부와 무관하게 읽지 않는다(앞 32개 원소만 검사).
         let processes = (raw.processes ?? []).prefix(maxItemsPerArray).compactMap { $0.value?.rule }
         let endpoints = (raw.endpoints ?? []).prefix(maxItemsPerArray).compactMap { $0.value?.endpoint }
-        return LocalModelConfig(processes: processes, endpoints: endpoints)
+        let rawAliases = raw.aliases ?? [:]
+        var aliases: [String: String] = [:]
+        // JSON 객체의 키는 순서가 없으므로 정렬한 키에 상한을 적용한다.
+        for name in rawAliases.keys.sorted().prefix(maxItemsPerArray) {
+            guard let alias = rawAliases[name]?.value, !isBlank(name), !isBlank(alias) else { continue }
+            aliases[name] = alias
+        }
+        return LocalModelConfig(processes: processes, endpoints: endpoints, aliases: aliases)
     }
 
     private static func isBlank(_ s: String) -> Bool { s.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
 
-    /// 원소 하나가 깨져도 배열 전체 디코딩이 실패하지 않게 감싼다.
+    /// 항목 하나가 깨져도 전체 배열이나 객체의 디코딩이 실패하지 않게 감싼다.
     private struct Lossy<T: Decodable>: Decodable {
         let value: T?
         init(from decoder: Decoder) throws { value = try? T(from: decoder) }
@@ -65,12 +73,14 @@ public struct LocalModelConfig: Sendable, Equatable {
     private struct RawFile: Decodable {
         var processes: [Lossy<RawProcess>]?
         var endpoints: [Lossy<RawEndpoint>]?
-        private enum Keys: String, CodingKey { case processes, endpoints }
+        var aliases: [String: Lossy<String>]?
+        private enum Keys: String, CodingKey { case processes, endpoints, aliases }
         init(from decoder: Decoder) throws {
             let c = try decoder.container(keyedBy: Keys.self)
-            // 배열이 아니면(타입 오류) 그 배열만 없는 셈 치고 다른 배열은 살린다.
+            // 각 키의 타입이 틀려도 다른 설정은 읽는다.
             processes = try? c.decode([Lossy<RawProcess>].self, forKey: .processes)
             endpoints = try? c.decode([Lossy<RawEndpoint>].self, forKey: .endpoints)
+            aliases = try? c.decode([String: Lossy<String>].self, forKey: .aliases)
         }
     }
 

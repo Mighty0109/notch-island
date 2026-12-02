@@ -2,17 +2,25 @@ import Foundation
 import Darwin
 
 public struct LocalModelInfo: Equatable, Sendable {
-    public var name: String
+    private var originalName: String
+    fileprivate var displayAlias: String?
+    public var name: String {
+        get { displayAlias ?? originalName }
+        set {
+            originalName = newValue
+            displayAlias = nil
+        }
+    }
     public var engine: String
     public var port: Int
     public var activity: String
 
     public init(name: String, engine: String, port: Int, activity: String) {
-        self.name = name; self.engine = engine; self.port = port; self.activity = activity
+        self.originalName = name; self.engine = engine; self.port = port; self.activity = activity
     }
 
     private var leaf: String {
-        var leaf = name.split(separator: "/").last.map(String.init) ?? name
+        var leaf = originalName.split(separator: "/").last.map(String.init) ?? originalName
         for suffix in [".safetensors", ".gguf", ".ckpt"] where leaf.hasSuffix(suffix) {
             leaf.removeLast(suffix.count)
         }
@@ -45,7 +53,7 @@ public struct LocalModelInfo: Equatable, Sendable {
         return (joined, quants.joined(separator: " "))
     }
 
-    public var displayName: String { parsed.name }
+    public var displayName: String { displayAlias ?? parsed.name }
 
     public func shortName(maxCharacters: Int = 36) -> String {
         let s = displayName
@@ -253,8 +261,9 @@ public enum LocalModelProcessParser {
         if argv.contains(where: { $0.contains("minimax-h3-mlx") && $0.hasSuffix("generate.py") }) {
             return info("MiniMax-H3", "MLX")
         }
-        if argv.contains(where: { $0.split(separator: "/").last?.hasPrefix("mflux-") == true }) {
-            return info("mflux", "MLX")
+        let argumentLeaves = argv.lazy.compactMap { $0.split(separator: "/").last }
+        if let mflux = argumentLeaves.first(where: { $0.hasPrefix("mflux-") }) {
+            return info(String(mflux), "MLX")
         }
         if argv.contains(where: { $0.contains("iris-3b-turbo") && $0.hasSuffix("sample.py") }) {
             return info("Iris-3B", "Torch")
@@ -297,7 +306,7 @@ public struct LocalModelProvider: Sendable {
     }
 
     public func sample(now: Date = Date()) async -> Reading<[LocalModelInfo]> {
-        // 사용자 설정은 호출마다 다시 읽는다(재시작 불필요). 내장 목록에 더하기만 한다.
+        // 추가 항목과 표시 별명은 호출마다 다시 읽는다(재시작 불필요).
         let config = configLoader.load()
         let endpoints = config.mergedEndpoints(into: self.endpoints)
         let results = await withTaskGroup(of: ([LocalModelInfo], Bool).self, returning: [([LocalModelInfo], Bool)].self) { group in
@@ -330,6 +339,9 @@ public struct LocalModelProvider: Sendable {
         models.sort { (($0.port == 0 ? Int.max : $0.port), $0.name) < (($1.port == 0 ? Int.max : $1.port), $1.name) }
         if models.isEmpty, results.contains(where: { $0.1 }) {
             return .failed("일부 서버 확인 실패", unit: "models", at: now, source: "loopback GET")
+        }
+        for index in models.indices {
+            models[index].displayAlias = config.aliases[models[index].name]
         }
         return .ok(models, unit: "models", at: now, source: "loopback GET")
     }

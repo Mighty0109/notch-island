@@ -293,9 +293,12 @@ final class LocalModelTests: XCTestCase {
         XCTAssertFalse(LibprocArgvSource.isCandidateName("node"))
     }
 
+    private static let mfluxArgv = ["/usr/bin/python3", "/Users/mighty/Code/mflux-env/venv/bin/mflux-generate-flux3", "--prompt", "cat"]
+
     func testMfluxAndIrisGeneratorArgvAreDetected() {
-        let mflux = LocalModelProcessParser.generatorModel(argv: ["/usr/bin/python3", "/Users/mighty/.venv/bin/mflux-generate", "--prompt", "cat"])
-        XCTAssertEqual(mflux?.name, "mflux")
+        let mflux = LocalModelProcessParser.generatorModel(argv: Self.mfluxArgv)
+        XCTAssertEqual(mflux?.name, "mflux-generate-flux3")
+        XCTAssertEqual(mflux?.displayName, "mflux-generate-flux3")
         XCTAssertEqual(mflux?.engine, "MLX")
         XCTAssertEqual(mflux?.port, 0)
         XCTAssertEqual(mflux?.activity, "생성 중")
@@ -334,9 +337,29 @@ final class LocalModelTests: XCTestCase {
     }
 
     private struct ServerHTTP: LocalModelHTTPSource {
+        var body = #"{"data":[{"id":"org/Test-Model","loaded":true}]}"#
+
         func get(_ url: URL) async throws -> Data? {
-            url.port == 11234 ? Data(#"{"data":[{"id":"org/Test-Model","loaded":true}]}"#.utf8) : nil
+            url.port == 11234 ? Data(body.utf8) : nil
         }
+    }
+
+    func testSampleAppliesExactAliasesToServerAndMfluxNames() async throws {
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent("ni-aliases-\(UUID().uuidString).json")
+        try data(#"{"aliases":{"model-ref2va":"HyperFlow H3 Flash","mflux-generate-flux3":"FLUX.3 Klein"}}"#).write(to: url)
+        defer { try? FileManager.default.removeItem(at: url) }
+        let http = ServerHTTP(body: #"""
+        {"data":[{"id":"model-ref2va","loaded":true},{"id":"model-ref2va-longer","loaded":true},
+                 {"id":"Model-ref2va","loaded":true},{"id":"org/Qwen-Flash-4bit","loaded":true}]}
+        """#)
+        let processes = FakeProcesses(argvs: [Self.mfluxArgv])
+        let sample = await LocalModelProvider(source: http, processes: processes, configLoader: .init(url: url)).sample()
+        let models = try XCTUnwrap(sample.value)
+        XCTAssertEqual(models.map(\.name), ["Model-ref2va", "HyperFlow H3 Flash", "model-ref2va-longer",
+                                            "org/Qwen-Flash-4bit", "FLUX.3 Klein"])
+        XCTAssertEqual(models.map { $0.shortName() }, ["Model-ref2va", "HyperFlow H3 Flash", "model-ref2va-longer",
+                                                       "Qwen-Flash", "FLUX.3 Klein"])
+        XCTAssertEqual(models.first { $0.name == "org/Qwen-Flash-4bit" }?.detail, "MLX 4bit :11234 · 로드됨")
     }
 
     func testProcessModelsSortAfterServers() async {

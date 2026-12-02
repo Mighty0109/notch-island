@@ -118,12 +118,14 @@ scripts/measure-cpu.sh --only idle,hover-cycle --scale 0.5 --window-events --pro
 {
   "version": 1,
   "processes": [{ "name": "My-Video-Model", "engine": "Metal", "proc": "mytool", "argv": ["--fast"] }],
-  "endpoints": [{ "engine": "ComfyUI", "port": 8191, "format": "comfyQueue" }]
+  "endpoints": [{ "engine": "ComfyUI", "port": 8191, "format": "comfyQueue" }],
+  "aliases": { "model-ref2va": "HyperFlow H3 Flash", "mflux-generate-flux3": "FLUX.3 Klein" }
 }
 ```
 
 - `processes[]` — 포트 없이 도는 생성 프로그램(상태 `생성 중`). `proc`는 프로세스 이름과 **정확히 일치**(대소문자 구분)해야 하고, `argv`의 각 문자열은 실행 인자 한 개와 **통째로 일치**해야 합니다(부분·접두 일치 없음 — 프롬프트에 단어가 섞여도 잡히지 않습니다). `argv`를 생략하거나 비우면 `proc` 일치만 봅니다. 같은 사용자의 프로세스만 읽을 수 있습니다.
 - `endpoints[]` — 포트 서버. `format`은 `openAI`·`mlxHealth`·`ollama`·`comfyQueue` 중 하나이고 `port`는 1~65535입니다. 내장과 같은 `engine`+`port`는 합쳐져 요청이 한 번만 갑니다.
+- `aliases` — 모델의 원래 이름과 정확히 일치하는 키에 표시 별명을 지정합니다. 대소문자를 구분하며, mflux는 실행 파일 이름이 키입니다. 키를 정렬한 순서로 앞 32개 항목을 읽습니다.
 - 파일이 64KB를 넘거나 JSON이 깨졌으면 통째로 무시하고, 잘못된 항목(필드 누락·타입 오류·범위 밖 포트·빈 문자열)은 그 항목만 건너뜁니다. 배열당 앞 32개만 읽습니다.
 
 검증: release 빌드 성공, 전체 142개 테스트 실패 0(캡처 전용 1개는 기본 실행에서 제외), 캡처 전용 테스트 별도 통과. 같은 모델 목록은 재조회해도 UI를 갱신하지 않음을 검증했습니다. [실제 데이터 화면](captures/2026-10-07-memory-models/settled.png)과 로그는 같은 폴더에 있습니다.

@@ -36,6 +36,36 @@ final class LocalModelConfigTests: XCTestCase {
         XCTAssertEqual(config.processes, [rule()])
         XCTAssertEqual(config.endpoints, [LocalModelEndpoint(engine: "ComfyUI", port: 8191, format: .comfyQueue)])
         XCTAssertEqual(config.endpoints.first?.url.absoluteString, "http://127.0.0.1:8191/queue")
+        XCTAssertEqual(config.aliases, [:])
+    }
+
+    func testAliasesRetainOnlyNonblankStringEntries() throws {
+        let config = try load(#"""
+        {"aliases":{"model-ref2va":"HyperFlow H3 Flash","mflux-generate-flux3":"FLUX.3 Klein",
+                    "literal":" Studio/MLX-4bit.gguf ","number":7,"object":{},"null":null,
+                    " ":"Blank key","\t\n":"Blank key","empty":"","blank":" \n\t"}}
+        """#)
+        XCTAssertEqual(config.aliases, ["model-ref2va": "HyperFlow H3 Flash", "mflux-generate-flux3": "FLUX.3 Klein",
+                                        "literal": " Studio/MLX-4bit.gguf "])
+    }
+
+    func testAliasArrayDoesNotDropProcessesOrEndpoints() throws {
+        let config = try load(#"""
+        {"aliases":["invalid"],
+         "processes":[{"name":"My-Video-Model","engine":"Metal","proc":"mytool","argv":["--fast"]}],
+         "endpoints":[{"engine":"ComfyUI","port":8191,"format":"comfyQueue"}]}
+        """#)
+        XCTAssertEqual(config.aliases, [:])
+        XCTAssertEqual(config.processes, [rule()])
+        XCTAssertEqual(config.endpoints, [LocalModelEndpoint(engine: "ComfyUI", port: 8191, format: .comfyQueue)])
+    }
+
+    func testAliasesAreCappedAtThirtyTwoKeys() throws {
+        let entries = (100...132).map { #""model-\#($0)":"Alias \#($0)""# }.joined(separator: ",")
+        let config = try load(#"{"aliases":{\#(entries)}}"#)
+        XCTAssertEqual(config.aliases.count, 32)
+        XCTAssertEqual(config.aliases["model-131"], "Alias 131")
+        XCTAssertNil(config.aliases["model-132"])
     }
 
     func testAllFourEndpointFormatsAreAccepted() throws {
@@ -270,7 +300,7 @@ final class LocalModelConfigTests: XCTestCase {
           {"name":"My-Video-Model","engine":"Metal","proc":"mytool","argv":["--fast"]},
           {"name":"Never","engine":"Metal","proc":"mytool","argv":["--slow"]},
           {"name":"MiniMax-H3","engine":"Spoof","proc":"mytool"}
-        ]}
+        ],"aliases":{"MiniMax-H3":"Zulu","My-Video-Model":"Alpha/MLX-4bit.gguf"}}
         """#, in: dir)
         let minimax = ["/opt/python/bin/Python", "/Users/mighty/Code/minimax-h3-mlx/scripts/generate.py", "a fox"]
         let procs = NamedProcesses(builtInArgvs: [minimax], entries: [
@@ -280,7 +310,8 @@ final class LocalModelConfigTests: XCTestCase {
         ])
         let provider = LocalModelProvider(source: RecordingHTTP(bodies: [:]), processes: procs, configLoader: .init(url: url))
         let r = await provider.sample()
-        XCTAssertEqual(r.value?.map(\.name), ["MiniMax-H3", "My-Video-Model"], "중복 제거(이름 기준) · 내장 판정이 먼저")
+        XCTAssertEqual(r.value?.map(\.name), ["Zulu", "Alpha/MLX-4bit.gguf"], "별명을 적용해도 원래 이름으로 정렬하고 중복을 제거한다")
+        XCTAssertEqual(r.value?.map(\.displayName), ["Zulu", "Alpha/MLX-4bit.gguf"])
         XCTAssertEqual(r.value?.first?.engine, "MLX", "같은 이름이면 내장 결과가 남는다(Spoof 가 못 덮어씀)")
         XCTAssertEqual(r.value?.last?.detail, "Metal · 생성 중")
     }
