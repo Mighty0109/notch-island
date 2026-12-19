@@ -19,6 +19,12 @@ public struct LocalModelInfo: Equatable, Sendable {
         self.originalName = name; self.engine = engine; self.port = port; self.activity = activity
     }
 
+    /// 폴더 이름처럼 모델 파일명 규칙(양자화 분리 등)을 적용하지 않고 그대로 보일 이름.
+    init(verbatimName: String, engine: String, port: Int, activity: String) {
+        self.init(name: verbatimName, engine: engine, port: port, activity: activity)
+        displayAlias = verbatimName
+    }
+
     private var leaf: String {
         var leaf = originalName.split(separator: "/").last.map(String.init) ?? originalName
         for suffix in [".safetensors", ".gguf", ".ckpt"] where leaf.hasSuffix(suffix) {
@@ -145,10 +151,13 @@ public protocol LocalModelProcessSource: Sendable {
     /// 사용자 설정(`LocalModelConfig`)이 지정한 이름과 **정확히 같은** 프로세스의 (이름, argv).
     /// 기본 구현은 빈 배열 — 프로세스 이름을 모르는 가짜 소스는 설정 규칙에 잡히지 않는다.
     func configuredCandidates(procNames: Set<String>) -> [LocalModelProcessEntry]
+    /// PyTorch/MLX 라이브러리를 불러온 파이썬 프로세스(자동 탐지). 기본 구현은 빈 배열.
+    func runtimeProcesses(now: Date) -> [LocalModelRuntimeProcess]
 }
 
 extension LocalModelProcessSource {
     public func configuredCandidates(procNames: Set<String>) -> [LocalModelProcessEntry] { [] }
+    public func runtimeProcesses(now: Date) -> [LocalModelRuntimeProcess] { [] }
 }
 
 public struct LocalModelProcessEntry: Equatable, Sendable {
@@ -165,6 +174,7 @@ public struct NoLocalModelProcesses: LocalModelProcessSource {
 /// libproc 으로 pid 를 모으고 `sysctl KERN_PROCARGS2` 로 argv 를 읽는다(같은 사용자 프로세스만).
 /// 비용을 줄이려고 proc_name 이 python 계열이거나 FastH3 네이티브 실행 파일(`h3`)인 프로세스만 읽는다.
 public struct LibprocArgvSource: LocalModelProcessSource {
+    private let libraries = LocalModelLibraryCache() // 복사본끼리 공유한다.
     public init() {}
 
     static func isPythonName(_ name: String) -> Bool { name.lowercased().hasPrefix("python") }
@@ -182,21 +192,45 @@ public struct LibprocArgvSource: LocalModelProcessSource {
         return scan(accepting: { procNames.contains($0) })
     }
 
+    /// 파이썬 프로세스 중 torch/mlx 가 매핑된 것만. argv·cwd·포트는 '있음' 판정 뒤에만 읽는다.
+    public func runtimeProcesses(now: Date) -> [LocalModelRuntimeProcess] {
+        var alive = Set<pid_t>()
+        var out: [LocalModelRuntimeProcess] = []
+        forEachProcess(accepting: Self.isPythonName) { pid, name in
+            guard let start = LocalModelProcessReader.ownStartTime(pid: pid) else { return }
+            alive.insert(pid)
+            let library = libraries.library(pid: pid, start: start, now: now) {
+                LocalModelRuntimeParser.library(in: LocalModelProcessReader.mappedFiles(pid: pid))
+            }
+            guard let library, let argv = Self.readArguments(pid: pid) else { return }
+            out.append(LocalModelRuntimeProcess(procName: name, argv: argv, library: library,
+                                                workingDirectory: LocalModelProcessReader.workingDirectory(pid: pid),
+                                                listeningPorts: LocalModelProcessReader.listeningPorts(pid: pid)))
+        }
+        libraries.keepOnly(alive)
+        return out
+    }
+
     private func scan(accepting: (String) -> Bool) -> [LocalModelProcessEntry] {
+        var out: [LocalModelProcessEntry] = []
+        forEachProcess(accepting: accepting) { pid, name in
+            if let argv = Self.readArguments(pid: pid) { out.append(LocalModelProcessEntry(procName: name, argv: argv)) }
+        }
+        return out
+    }
+
+    private func forEachProcess(accepting: (String) -> Bool, _ body: (pid_t, String) -> Void) {
         let needed = proc_listpids(UInt32(PROC_ALL_PIDS), 0, nil, 0)
-        guard needed > 0 else { return [] }
+        guard needed > 0 else { return }
         var pids = [pid_t](repeating: 0, count: Int(needed) / MemoryLayout<pid_t>.size + 32)
         let got = proc_listpids(UInt32(PROC_ALL_PIDS), 0, &pids, Int32(pids.count * MemoryLayout<pid_t>.size))
-        guard got > 0 else { return [] }
-        var out: [LocalModelProcessEntry] = []
+        guard got > 0 else { return }
         var nameBuf = [CChar](repeating: 0, count: 256)
         for pid in pids.prefix(Int(got) / MemoryLayout<pid_t>.size) where pid > 0 {
             guard proc_name(pid, &nameBuf, UInt32(nameBuf.count)) > 0 else { continue }
             let name = String(cString: nameBuf)
-            guard accepting(name), let argv = Self.readArguments(pid: pid) else { continue }
-            out.append(LocalModelProcessEntry(procName: name, argv: argv))
+            if accepting(name) { body(pid, name) }
         }
-        return out
     }
 
     private static let maxArgsBytes = 4 << 20
@@ -240,16 +274,17 @@ public enum LocalModelProcessParser {
     /// `mlx_audio` 를 쓰는 python 프로세스면 TTS 모델 정보, 아니면 nil.
     public static func audioModel(argv: [String]) -> LocalModelInfo? {
         guard argv.contains(where: { $0.contains("mlx_audio") }) else { return nil }
-        var path: String?
-        var k = 0
-        while k < argv.count {
-            let a = argv[k]
-            if a == "--model", k + 1 < argv.count { path = argv[k + 1]; break }
-            if a.hasPrefix("--model=") { path = String(a.dropFirst("--model=".count)); break }
-            k += 1
-        }
-        let name = path.flatMap(modelName(fromPath:)) ?? "mlx_audio"
+        let name = modelArgument(argv[...]).flatMap(modelName(fromPath:)) ?? "mlx_audio"
         return LocalModelInfo(name: name, engine: "TTS", port: 0, activity: "실행 중")
+    }
+
+    /// `--model X` / `--model=X` 의 값.
+    static func modelArgument(_ argv: ArraySlice<String>) -> String? {
+        for (k, a) in zip(argv.indices, argv) {
+            if a == "--model", k + 1 < argv.endIndex { return argv[k + 1] }
+            if a.hasPrefix("--model=") { return String(a.dropFirst("--model=".count)) }
+        }
+        return nil
     }
 
     /// 포트 없는 이미지·영상 생성 스크립트(정해진 목록만). 목록 밖 python 은 nil.
@@ -335,13 +370,16 @@ public struct LocalModelProvider: Sendable {
             return results
         }
         var models = results.flatMap { $0.0 }
+        // 자동 탐지는 위에서 나온 것에 없는 프로세스만 더한다.
+        let runtime = processes.runtimeProcesses(now: now)
+        models += LocalModelRuntimeParser.additions(runtime, shown: models, config: config, home: NSHomeDirectory())
         // 포트 없는 프로세스(port 0)는 서버 뒤로.
         models.sort { (($0.port == 0 ? Int.max : $0.port), $0.name) < (($1.port == 0 ? Int.max : $1.port), $1.name) }
         if models.isEmpty, results.contains(where: { $0.1 }) {
             return .failed("일부 서버 확인 실패", unit: "models", at: now, source: "loopback GET")
         }
         for index in models.indices {
-            models[index].displayAlias = config.aliases[models[index].name]
+            if let alias = config.aliases[models[index].name] { models[index].displayAlias = alias }
         }
         return .ok(models, unit: "models", at: now, source: "loopback GET")
     }
@@ -386,6 +424,9 @@ public struct LocalModelProvider: Sendable {
             names = items.compactMap { ($0["name"] ?? $0["model"]) as? String }; activity = "로드됨"
         case .comfyQueue:
             guard let tasks = root["queue_running"] as? [[Any]] else { throw URLError(.cannotParseResponse) }
+            if tasks.isEmpty { // 서버는 켜져 있고 실행 작업이 없다.
+                return [LocalModelInfo(name: "ComfyUI", engine: endpoint.engine, port: endpoint.port, activity: "대기 중")]
+            }
             for task in tasks where task.count > 2 {
                 guard let prompt = task[2] as? [String: [String: Any]] else { continue }
                 for node in prompt.values {

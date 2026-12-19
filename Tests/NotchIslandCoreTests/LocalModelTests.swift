@@ -84,7 +84,8 @@ final class LocalModelTests: XCTestCase {
         XCTAssertEqual(models.map(\.name), ["ltx.safetensors"])
         XCTAssertEqual(models[0].displayName, "ltx")
         XCTAssertEqual(models[0].activity, "실행 중")
-        XCTAssertTrue(try LocalModelProvider.decode(data(#"{"queue_running":[],"queue_pending":[]}"#), endpoint: e).isEmpty)
+        XCTAssertEqual(try LocalModelProvider.decode(data(#"{"queue_running":[],"queue_pending":[]}"#), endpoint: e),
+                       [LocalModelInfo(name: "ComfyUI", engine: "ComfyUI", port: 8188, activity: "대기 중")], "켜져 있지만 실행 작업이 없음")
     }
 
     func testMalformedPayloadIsFailureInsteadOfEmptyModels() {

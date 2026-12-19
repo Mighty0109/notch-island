@@ -22,7 +22,7 @@ final class LocalModelMonitoringTests: XCTestCase {
         let settings = SettingsStore(defaults: defaults)
         settings.hoverExpand = false
         let http = CountingModelHTTP()
-        let provider = LocalModelProvider(source: http, endpoints: [.init(engine: "MLX", port: 11234, format: .openAI)], configLoader: noLocalModelConfig)
+        let provider = LocalModelProvider(source: http, endpoints: [.init(engine: "MLX", port: 11234, format: .openAI)], processes: NoLocalModelProcesses(), configLoader: noLocalModelConfig)
         let model = IslandModel(settings: settings, localModelProvider: provider)
         model.start()
         defer { model.stop() }

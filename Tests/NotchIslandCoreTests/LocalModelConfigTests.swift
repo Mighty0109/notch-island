@@ -360,11 +360,12 @@ final class LocalModelConfigTests: XCTestCase {
     func testRealProcessIsFoundByConfiguredNameAndArgv() async throws {
         let dir = try makeTempDir()
         // proc_name 은 실행 파일 이름이다. 서명이 깨진 /bin 복사본은 SIGKILL 되므로 ad-hoc 재서명한다.
-        // /bin/sleep 은 `--ni-flag` 같은 모르는 옵션을 거부하고 바로 끝나서, 임의 인자를 받는 /bin/sh 복사본을 쓴다.
+        // /bin/sleep 은 `--ni-flag` 같은 모르는 옵션을 거부하고 바로 끝나서, 임의 인자를 받는 셸 복사본을 쓴다.
+        // /bin/sh 는 잠시 뒤 /bin/bash 로 다시 exec 되어 proc_name 이 바뀌므로 /bin/bash 를 복사한다.
         let procName = "ni-cfgtest-" + String(UUID().uuidString.lowercased().filter { $0.isHexDigit }.prefix(4)) // 15자(proc_name 16자 한도)
         XCTAssertLessThanOrEqual(procName.utf8.count, 15)
         let exe = dir.appendingPathComponent(procName)
-        try FileManager.default.copyItem(at: URL(fileURLWithPath: "/bin/sh"), to: exe)
+        try FileManager.default.copyItem(at: URL(fileURLWithPath: "/bin/bash"), to: exe)
         let sign = Process()
         sign.executableURL = URL(fileURLWithPath: "/usr/bin/codesign")
         sign.arguments = ["--force", "-s", "-", exe.path]
